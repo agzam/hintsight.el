@@ -106,6 +106,9 @@ check-autoloads: $(ELPA_DIR)
 	$(EMACS_BATCH) --directory . \
 	--eval "(loaddefs-generate \"$(CURDIR)\" (expand-file-name \"hintsight-autoloads.el\" \"$(CURDIR)\"))" \
 	--eval "(load (expand-file-name \"hintsight-autoloads.el\" \"$(CURDIR)\") nil 'nomessage)"
+	@# a check, not a build: a package manager that builds in place links
+	@# every top-level .el of the checkout, a leftover autoloads file too
+	@rm -f hintsight-autoloads.el
 
 check-compile: $(ELPA_DIR)
 	@echo "Checking byte-compilation..."
