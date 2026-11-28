@@ -46,6 +46,12 @@ jobs:
       - name: Check autoloads
         run: make check-autoloads
 
+      - name: Install tmux
+        run: command -v tmux || { sudo apt-get update -qq && sudo apt-get install -y -qq tmux; }
+
+      - name: Run the display tests
+        run: make test-keys
+
       - name: Run melpazoid
         run: |
           git clone --depth 1 https://github.com/riscy/melpazoid "$RUNNER_TEMP/melpazoid"

@@ -18,7 +18,7 @@ EMACS_BATCH = $(EMACS_Q) --batch \
 EMACS_SANDBOX = $(EMACS_Q) \
 	--eval "(package-initialize)"
 
-.PHONY: help test deps lint checkdoc melpazoid check-autoloads check-compile compile clean sandbox
+.PHONY: help test test-keys deps lint checkdoc melpazoid check-autoloads check-compile compile clean sandbox
 
 help:
 	@echo "Available commands:"
@@ -28,6 +28,7 @@ help:
 	@echo "  make checkdoc          Run checkdoc"
 	@echo "  make melpazoid         Run melpazoid, the checks a MELPA reviewer runs"
 	@echo "  make test              Run unit tests"
+	@echo "  make test-keys         Type into emacs -nw under tmux and check the bar"
 	@echo "  make compile           Byte-compile the package"
 	@echo "  make check-autoloads   Generate and load autoloads"
 	@echo "  make check-compile     Check for clean byte-compilation"
@@ -60,6 +61,10 @@ test: $(ELPA_DIR)
 	--eval "(setq buttercup-stack-frame-style 'omit)" \
 	-l test/hintsight-tests.el \
 	--funcall buttercup-run
+
+# A private tmux server and an emacs -nw in it; the batch Emacs types and asks.
+test-keys: $(ELPA_DIR)
+	$(EMACS_BATCH) -l test/hintsight-keys.el -f hintsight-keys-main
 
 lint: $(ELPA_DIR)
 	@echo "Linting..."
