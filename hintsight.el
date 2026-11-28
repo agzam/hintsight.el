@@ -94,7 +94,7 @@ the text that starts at BEG."
           (overlay-get ov 'completion-preview-suffixes))))
 
 (defun hintsight--string (index common suffixes)
-  "Return the bar for the page of SUFFIXES that holds the INDEXth one.
+  "Return the bar for the INDEXth of SUFFIXES and the rest of its page.
 Each candidate is COMMON and a suffix, after its 1-based number on the
 page; the candidate at INDEX is highlighted."
   (let* ((start (* (/ index hintsight-page-size) hintsight-page-size))
@@ -163,7 +163,7 @@ row below BEG, or -1 for the row above when no full row fits below."
   (propertize " " 'display (cons 'space spec) 'face face))
 
 (defun hintsight--indent (x &optional fresh)
-  "Return the space that moves a bar after the end of this row to pixel X.
+  "Return the space between the end of this row and a bar at pixel X.
 FRESH non-nil means the bar starts a row of its own."
   (let ((row (save-excursion (vertical-motion 0) (point))))
     (hintsight--gap
@@ -187,7 +187,7 @@ row.  PIXELS is the width of that text.  Leaves point at END."
                           0))))))
 
 (defun hintsight--spot (beg str)
-  "Return (START END STRING) that shows STR on the row next to BEG, or nil.
+  "Return (START END STRING) for STR on the row next to BEG, or nil.
 STRING replaces the text from START to END and is as wide as that text,
 so the rest of the row stays put.  When START equals END, STRING goes
 before START."
@@ -259,7 +259,7 @@ finding the bar's row walks the whole line, slow in a long wrapped one."
     (setq hintsight--timer (run-with-idle-timer 0 nil #'hintsight--draw))))
 
 (defun hintsight-insert (n)
-  "Insert the Nth candidate of the page the bar shows.
+  "Insert the Nth candidate of the page on the bar.
 Interactively, N is the digit of the key that runs this command, or else
 the prefix argument."
   (interactive
