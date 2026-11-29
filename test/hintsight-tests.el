@@ -3,9 +3,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;
 ;;; Commentary:
-;; The bar, the mode and its keys, against the real completion-preview.
-;; A batch frame answers nil to `pos-visible-in-window-p', so where the
-;; bar lands on screen is left to the display tests.
+;; The bar, the modes and their keys, against the real completion-preview;
+;; a stub model and a fake curl stand in for ollama.  A batch frame answers
+;; nil to `pos-visible-in-window-p', so where the bar lands on screen is
+;; left to the display tests.
 ;;
 ;;; Code:
 
@@ -137,10 +138,12 @@ FACE is an attribute plist, a face symbol or a list of either."
   (it "is nil without a preview"
     (with-temp-buffer
       (expect (hintsight--preview) :to-be nil)))
-  (it "returns the start, index, common part and suffixes of a preview"
+  (it "returns the start, index, common part, suffixes and capf plist of a preview"
     (hintsight-tests--with-preview "pre"
-      (expect (hintsight--preview)
-              :to-equal '(1 0 "pre" ("p" "ss" "fix" "sume" "amble" "cision" "vention")))))
+      (expect (take 4 (hintsight--preview))
+              :to-equal '(1 0 "pre" ("p" "ss" "fix" "sume" "amble" "cision" "vention")))
+      (expect (functionp (plist-get (nth 4 (hintsight--preview)) :exit-function))
+              :to-be t)))
   (it "follows the preview as it cycles"
     (hintsight-tests--with-preview "pre"
       (completion-preview-next-candidate 2)
@@ -584,5 +587,368 @@ FACE is an attribute plist, a face symbol or a list of either."
         (expect (overlay-buffer hintsight--overlay) :to-be nil)
         (expect hintsight--timer :to-be nil)
         (expect (memq pending timer-idle-list) :to-be nil)))))
+
+;;; Suggestions from a language model
+
+(defvar hintsight-tests--asked nil
+  "Prefix and suffix of every request to the stub backend, newest first.")
+
+(defvar hintsight-tests--answer nil
+  "What the stub backend answers at once, or `later' to hold the callback.
+A list answers its elements one request after another.")
+
+(defvar hintsight-tests--held nil
+  "Callbacks that the stub backend holds, newest first.")
+
+(defvar hintsight-tests--cancelled 0
+  "How many requests to the stub backend were cancelled.")
+
+(defun hintsight-tests--backend (prefix suffix callback)
+  "Note PREFIX and SUFFIX, then answer CALLBACK as `hintsight-tests--answer' says."
+  (push (list prefix suffix) hintsight-tests--asked)
+  (pcase hintsight-tests--answer
+    ('later (push callback hintsight-tests--held))
+    (`(,first . ,rest)
+     (setq hintsight-tests--answer rest)
+     (funcall callback first))
+    (answer (funcall callback answer)))
+  (lambda () (setq hintsight-tests--cancelled (1+ hintsight-tests--cancelled))))
+
+(defun hintsight-tests--anywhere-capf ()
+  "Complete the empty text at point to a word, wherever point is."
+  (list (point) (point) '("zebra")))
+
+(defmacro hintsight-tests--with-llm (text &rest body)
+  "Run BODY after TEXT in a shown buffer with `hintsight-llm-mode' on.
+The fixture capf completes there, and the stub backend answers."
+  (declare (indent 1))
+  `(hintsight-tests--with-shown-buffer
+     (let ((hintsight-llm-backend #'hintsight-tests--backend)
+           (hintsight-llm-log-file nil))
+       (insert ,text)
+       (setq-local completion-at-point-functions (list #'hintsight-tests--capf))
+       (completion-preview-mode)
+       (hintsight-llm-mode)
+       (unwind-protect (progn ,@body)
+         (hintsight-llm-mode -1)))))
+
+(defun hintsight-tests--press (keys)
+  "Type each character of KEYS as a command of its own, as self-insert does."
+  (mapc (lambda (char)
+          (insert char)
+          (let ((this-command 'self-insert-command)
+                (last-command-event char))
+            (run-hooks 'post-command-hook)))
+        keys))
+
+(defun hintsight-tests--command (command &rest args)
+  "Run COMMAND with ARGS, then `post-command-hook', as the command loop does."
+  (let ((this-command command))
+    (apply command args)
+    (run-hooks 'post-command-hook)))
+
+(defun hintsight-tests--after-string ()
+  "Return the text that the preview shows after point, or nil."
+  (and completion-preview-active-mode
+       (substring-no-properties
+        (overlay-get completion-preview--overlay 'after-string))))
+
+(defun hintsight-tests--messages-since (start)
+  "Return the text of *Messages* from START on."
+  (with-current-buffer (messages-buffer)
+    (buffer-substring-no-properties start (point-max))))
+
+(describe "hintsight-llm-mode"
+  (before-each
+    (setq hintsight-tests--asked nil
+          hintsight-tests--answer nil
+          hintsight-tests--held nil
+          hintsight-tests--cancelled 0
+          hintsight-llm--error nil))
+
+  (it "asks at a word start with the text before point, its trailing spaces cut"
+    (hintsight-tests--with-llm "The quick fox"
+      (hintsight-tests--press " ")
+      (expect hintsight-tests--asked :to-equal '(("The quick fox" nil)))))
+  (it "shows an answer that starts with the cut spaces, without them"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer " jumps over")
+      (hintsight-tests--press " ")
+      (expect (take 4 (hintsight--preview)) :to-equal '(15 0 "jumps over" ("")))
+      (expect (plist-get (nth 4 (hintsight--preview)) :category) :to-be 'hintsight-llm)))
+  (it "drops an answer that goes on with the word before the spaces"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer "es jump")
+      (hintsight-tests--press " ")
+      (expect hintsight-llm--suggestion :to-be nil)
+      (expect (hintsight--preview) :to-be nil)))
+  (it "drops an answer with more spaces than were cut, or nothing after them"
+    (dolist (answer '("  jumps" " " ""))
+      (hintsight-tests--with-llm "The quick fox"
+        (setq hintsight-tests--answer answer)
+        (hintsight-tests--press " ")
+        (expect hintsight-llm--suggestion :to-be nil))))
+  (it "sends the text after point up to the end of the next line"
+    (hintsight-tests--with-llm "One\ntwo three\nfour"
+      (goto-char 4)
+      (hintsight-tests--press " ")
+      (expect hintsight-tests--asked :to-equal '(("One" "\ntwo three")))))
+  (it "sends no text after point when only space follows"
+    (hintsight-tests--with-llm "One\n  \n"
+      (goto-char 4)
+      (hintsight-tests--press " ")
+      (expect hintsight-tests--asked :to-equal '(("One" nil)))))
+  (it "starts the text it sends at the same place while it can, then at a later line"
+    (hintsight-tests--with-llm "aaaa\nbbbb"
+      (let ((hintsight-llm-prefix-size 12))
+        (hintsight-tests--press " x\nyy zz ")
+        (expect (reverse (mapcar #'car hintsight-tests--asked))
+                :to-equal '("bbbb" "bbbb x\n" "bbbb x\nyy" "yy zz")))))
+  (it "starts the text it sends mid-line when no line starts close enough"
+    (hintsight-tests--with-llm "aaaa"
+      (let ((hintsight-llm-prefix-size 12))
+        (hintsight-tests--press " b c d e f")
+        (expect (reverse (mapcar #'car hintsight-tests--asked))
+                :to-equal '("aaaa" "aaaa b" "aaaa b c" "aaaa b c d" "c d e")))))
+  (it "offers the suggestion while the typed text begins it, to short words only"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer " jumps over")
+      (hintsight-tests--press " j")
+      (expect (hintsight-tests--after-string) :to-equal "umps over")
+      (expect (nth 2 (hintsight-llm--capf)) :to-equal '("jumps over"))
+      (hintsight-tests--press "um")
+      (expect (hintsight-llm--capf) :to-be nil)
+      (expect hintsight-llm--suggestion :not :to-be nil)))
+  (it "asks no more while the text typed goes on with the suggestion"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer " jumps over")
+      (hintsight-tests--press " jumps ")
+      (expect (length hintsight-tests--asked) :to-equal 1)
+      (expect (hintsight-tests--after-string) :to-equal "over")))
+  (it "drops the suggestion once the typed text leaves it"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer " jumps over")
+      (hintsight-tests--press " jx")
+      (expect hintsight-llm--suggestion :to-be nil)
+      (expect (hintsight--preview) :to-be nil)))
+  (it "drops the suggestion once it is typed in full, and asks again after it"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer " jumps")
+      (hintsight-tests--press " jumps")
+      (expect hintsight-llm--suggestion :to-be nil)
+      (hintsight-tests--press " ")
+      (expect (length hintsight-tests--asked) :to-equal 2)))
+  (it "keeps the other capfs to symbols of three characters"
+    ;; the mode sets the minimum to nil, and this capf answers anywhere
+    (hintsight-tests--with-llm "word"
+      (add-hook 'completion-at-point-functions #'hintsight-tests--anywhere-capf 90 t)
+      (hintsight-tests--press " ")
+      (expect (hintsight--preview) :to-be nil)
+      (hintsight-tests--press "pr")
+      (expect (hintsight--preview) :to-be nil)
+      (hintsight-tests--press "e")
+      (expect (nth 2 (hintsight--preview)) :to-equal "pre")))
+  (it "keeps the request while the first word of its answer is typed"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer 'later)
+      (hintsight-tests--press " ju")
+      (expect hintsight-tests--cancelled :to-equal 0)
+      (funcall (car hintsight-tests--held) " jumps over")
+      (expect (hintsight-tests--after-string) :to-equal "mps over")))
+  (it "cancels the request when a command takes point off its word"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer 'later)
+      (hintsight-tests--press " j")
+      (hintsight-tests--command #'backward-char 3)
+      (expect hintsight-tests--cancelled :to-equal 1)
+      (expect hintsight-llm--request :to-be nil)
+      (funcall (car hintsight-tests--held) " jumps over")
+      (expect hintsight-llm--suggestion :to-be nil)))
+  (it "asks anew at the next word start, cancelling the request before"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer 'later)
+      (hintsight-tests--press " jumps ")
+      (expect (length hintsight-tests--asked) :to-equal 2)
+      (expect hintsight-tests--cancelled :to-equal 1)))
+  (it "asks only after the commands that update the preview"
+    (hintsight-tests--with-llm "The quick fox jumps"
+      (hintsight-tests--command #'backward-word 1)
+      (expect hintsight-tests--asked :to-be nil)))
+  (it "shows the error of a backend once, and asks again at the next word start"
+    (hintsight-tests--with-llm "The quick fox"
+      (let ((hintsight-llm-backend (lambda (&rest _) (error "No model here")))
+            (start (with-current-buffer (messages-buffer) (point-max))))
+        (hintsight-tests--press " jumps ")
+        (expect hintsight-llm--request :to-be nil)
+        (expect (with-temp-buffer
+                  (insert (hintsight-tests--messages-since start))
+                  (count-matches "hintsight-llm: No model here" (point-min) (point-max)))
+                :to-equal 1))))
+  (it "binds M-f to insert a word, only while a preview shows in the mode"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer " jumps over")
+      (expect (key-binding (kbd "M-f")) :not :to-be #'completion-preview-insert-word)
+      (hintsight-tests--press " ")
+      (expect (key-binding (kbd "M-f")) :to-be #'completion-preview-insert-word))
+    (hintsight-tests--with-preview "pre"
+      (expect completion-preview-active-mode :to-be t)
+      (expect (key-binding (kbd "M-f")) :not :to-be #'completion-preview-insert-word)))
+  (it "inserts the first word of the suggestion on M-f"
+    (hintsight-tests--with-llm "The quick fox"
+      (setq hintsight-tests--answer " jumps over the dog")
+      (execute-kbd-macro (kbd "SPC M-f"))
+      (expect (buffer-string) :to-equal "The quick fox jumps")
+      (expect (hintsight-tests--after-string) :to-equal " over the dog")))
+  (it "logs each suggestion the preview stops showing, with what keys took"
+    (let ((log (make-temp-file "hintsight-log")))
+      (unwind-protect
+          (progn
+            (hintsight-tests--with-llm "The quick fox"
+              (setq hintsight-llm-log-file log
+                    hintsight-tests--answer '(" jumps over"))
+              (execute-kbd-macro (kbd "SPC M-f x SPC p r e p SPC")))
+            (let ((lines (with-temp-buffer
+                           (insert-file-contents log)
+                           (mapcar #'read (split-string (buffer-string) "\n" t)))))
+              (expect (mapcar (lambda (line) (seq-take (cddr line) 8)) lines)
+                      :to-equal '((:source hintsight-llm :text "jumps over" :taken "jumps"
+                                           :commands (completion-preview-insert-word))
+                                  (:source nil :text "prep" :taken nil :commands nil)))
+              (expect (natnump (plist-get (car lines) :ms)) :to-be t)))
+        (delete-file log))))
+  (it "takes back its minimum, hooks and keys when turned off"
+    (hintsight-tests--with-shown-buffer
+      (setq-local completion-at-point-functions (list #'hintsight-tests--capf))
+      (let ((state (hintsight-tests--state))
+            (capfs completion-at-point-functions))
+        (hintsight-llm-mode)
+        (expect completion-preview-minimum-symbol-length :to-be nil)
+        (expect (car completion-at-point-functions) :to-be #'hintsight-llm--capf)
+        (expect (memq 'hintsight-llm--keys emulation-mode-map-alists) :to-be-truthy)
+        (hintsight-llm-mode -1)
+        (expect (local-variable-p 'completion-preview-minimum-symbol-length) :to-be nil)
+        (expect completion-at-point-functions :to-equal capfs)
+        (expect (local-variable-p 'post-command-hook) :to-be nil)
+        (expect (local-variable-p 'completion-preview-inhibit-functions) :to-be nil)
+        (let ((after (hintsight-tests--state)))
+          (expect (seq-difference after state) :to-equal nil)
+          (expect (seq-difference state after) :to-equal nil)))))
+  (it "keeps the minimum that the buffer had, when turned on twice"
+    (hintsight-tests--with-shown-buffer
+      (setq-local completion-preview-minimum-symbol-length 2)
+      (hintsight-llm-mode)
+      (hintsight-llm-mode)
+      (hintsight-llm-mode -1)
+      (expect (local-variable-p 'completion-preview-minimum-symbol-length) :to-be t)
+      (expect completion-preview-minimum-symbol-length :to-equal 2)))
+  (it "keeps its keys while another buffer still has the mode on"
+    (hintsight-tests--with-shown-buffer
+      (hintsight-llm-mode)
+      (with-temp-buffer
+        (hintsight-llm-mode)
+        (hintsight-llm-mode -1))
+      (expect (memq 'hintsight-llm--keys emulation-mode-map-alists) :to-be-truthy)
+      (hintsight-llm-mode -1)
+      (expect (memq 'hintsight-llm--keys emulation-mode-map-alists) :to-be nil))))
+
+(defun hintsight-tests--fake-curl (dir)
+  "Put a curl into DIR that keeps its arguments and input and prints a reply."
+  (let ((curl (expand-file-name "curl" dir)))
+    (with-temp-file curl
+      (insert "#!/bin/sh\n"
+              "printf '%s\\n' \"$@\" > \"$HINTSIGHT_TESTS_DIR/args\"\n"
+              "cat > \"$HINTSIGHT_TESTS_DIR/body\"\n"
+              "sleep \"${HINTSIGHT_TESTS_SLEEP:-0}\"\n"
+              "cat \"$HINTSIGHT_TESTS_DIR/reply\"\n"))
+    (set-file-modes curl #o755)))
+
+(defun hintsight-tests--file (dir name)
+  "Return the text of the file NAME in DIR."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8))
+      (insert-file-contents (expand-file-name name dir)))
+    (buffer-string)))
+
+(defun hintsight-tests--wait (done)
+  "Wait up to 5 seconds for the function DONE to return non-nil."
+  (let ((end (+ (float-time) 5)))
+    ;; a process answers only while Emacs waits for it
+    (while (and (not (funcall done)) (< (float-time) end))
+      (accept-process-output nil 0.05))))
+
+(defun hintsight-tests--ollama (dir prefix suffix reply &optional sleep)
+  "Ask `hintsight-llm-ollama' through the fake curl in DIR, which prints REPLY.
+Return (ANSWER CANCEL): the car of ANSWER is `none' until the answer
+comes.  Without SLEEP, wait for it; with it, curl waits SLEEP seconds."
+  (let ((coding-system-for-write 'utf-8))
+    (write-region reply nil (expand-file-name "reply" dir) nil 'silent))
+  (let* ((exec-path (cons dir exec-path))
+         (process-environment (append (list (concat "HINTSIGHT_TESTS_DIR=" dir)
+                                            (format "HINTSIGHT_TESTS_SLEEP=%s" (or sleep 0)))
+                                      process-environment))
+         (answer (list 'none))
+         (cancel (hintsight-llm-ollama prefix suffix (lambda (text) (setcar answer text)))))
+    (unless sleep
+      (hintsight-tests--wait (lambda () (not (eq (car answer) 'none)))))
+    (list answer cancel)))
+
+(describe "hintsight-llm-ollama"
+  :var (dir)
+  (before-each
+    (setq dir (make-temp-file "hintsight-curl" t)
+          hintsight-llm--error nil)
+    (hintsight-tests--fake-curl dir))
+  (after-each (delete-directory dir t))
+
+  (it "posts the text to /api/generate and calls back with the answer"
+    (let ((hintsight-llm-ollama-url "http://localhost:11434/"))
+      (expect (caar (hintsight-tests--ollama
+                     dir "Él dijo" nil "{\"response\":\" que sí\",\"done_reason\":\"stop\"}"))
+              :to-equal " que sí"))
+    (expect (car (last (split-string (hintsight-tests--file dir "args") "\n" t)))
+            :to-equal "http://localhost:11434/api/generate")
+    (let ((body (json-parse-string (hintsight-tests--file dir "body") :object-type 'plist)))
+      (expect (plist-get body :model) :to-equal hintsight-llm-ollama-model)
+      (expect (plist-get body :prompt) :to-equal "Él dijo")
+      (expect (plist-member body :suffix) :to-be nil)
+      (expect (plist-get body :stream) :to-be :false)
+      (expect (plist-get body :options)
+              :to-equal '(:num_predict 16 :temperature 0 :stop ["\n"]))))
+  (it "sends the text after point as the suffix"
+    (hintsight-tests--ollama dir "One" "two" "{\"response\":\" and\"}")
+    (expect (plist-get (json-parse-string (hintsight-tests--file dir "body")
+                                          :object-type 'plist)
+                       :suffix)
+            :to-equal "two"))
+  (it "drops the last word of an answer cut at its length limit"
+    (expect (caar (hintsight-tests--ollama
+                   dir "The" nil
+                   "{\"response\":\" cat sat on the m\",\"done_reason\":\"length\"}"))
+            :to-equal " cat sat on the")
+    (expect (caar (hintsight-tests--ollama
+                   dir "The" nil "{\"response\":\" catastroph\",\"done_reason\":\"length\"}"))
+            :to-equal " catastroph"))
+  (it "calls back with nil and says why once when the request fails"
+    (let ((start (with-current-buffer (messages-buffer) (point-max)))
+          (missing "{\"error\":\"model 'x' not found\"}"))
+      (expect (caar (hintsight-tests--ollama dir "The" nil missing)) :to-be nil)
+      (expect (caar (hintsight-tests--ollama dir "The" nil missing)) :to-be nil)
+      (expect (caar (hintsight-tests--ollama dir "The" nil "curl: (7) Failed to connect"))
+              :to-be nil)
+      (expect (with-temp-buffer
+                (insert (hintsight-tests--messages-since start))
+                (list (count-matches "model 'x' not found" (point-min) (point-max))
+                      (count-matches "Failed to connect" (point-min) (point-max))))
+              :to-equal '(1 1))))
+  (it "never calls back once cancelled, and leaves no process"
+    (pcase-let ((`(,answer ,cancel)
+                 (hintsight-tests--ollama dir "The" nil "{\"response\":\" cat\"}" 2)))
+      (funcall cancel)
+      (accept-process-output nil 0.3)
+      (expect (car answer) :to-be 'none)
+      (expect (seq-filter (lambda (process)
+                            (string-prefix-p "hintsight-llm" (process-name process)))
+                          (process-list))
+              :to-equal nil))))
 
 ;;; hintsight-tests.el ends here

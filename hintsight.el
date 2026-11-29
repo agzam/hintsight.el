@@ -9,7 +9,7 @@
 ;; Version: 0.1.0
 ;; Keywords: abbrev convenience
 ;; Homepage: https://github.com/agzam/hintsight.el
-;; Package-Requires: ((emacs "30.1"))
+;; Package-Requires: ((emacs "31.1"))
 ;;
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;
@@ -83,15 +83,16 @@ the row under the bar taller, so the text below it jumps."
              (number-to-string n) ""))
 
 (defun hintsight--preview ()
-  "Return (BEG INDEX COMMON SUFFIXES) of the preview in this buffer, or nil.
+  "Return (BEG INDEX COMMON SUFFIXES PROPS) of the preview here, or nil.
 The candidate shown is COMMON and the INDEXth of SUFFIXES; it completes
-the text that starts at BEG."
+the text that starts at BEG.  PROPS is the plist of its capf."
   ;; The only reader of the private state of completion-preview.
   (when-let* ((ov (and completion-preview-active-mode completion-preview--overlay)))
     (list (overlay-get ov 'completion-preview-beg)
           (overlay-get ov 'completion-preview-index)
           (overlay-get ov 'completion-preview-common)
-          (overlay-get ov 'completion-preview-suffixes))))
+          (overlay-get ov 'completion-preview-suffixes)
+          (overlay-get ov 'completion-preview-props))))
 
 (defun hintsight--string (index common suffixes)
   "Return the bar for the INDEXth of SUFFIXES and the rest of its page.
@@ -237,7 +238,7 @@ Gives up when input arrives and leaves the bar as it was."
       (pcase (while-no-input
                (when-let* ((preview (hintsight--preview)))
                  (hintsight--spot (car preview)
-                                  (apply #'hintsight--string (cdr preview)))))
+                                  (apply #'hintsight--string (take 3 (cdr preview))))))
         ('t
          (when old (apply #'move-overlay bar old))
          (hintsight--refresh))
@@ -269,7 +270,7 @@ the prefix argument."
              (prefix-numeric-value current-prefix-arg))))
    completion-preview-active-mode)
   (when-let* ((preview (hintsight--preview)))
-    (pcase-let* ((`(,_ ,index ,_ ,suffixes) preview)
+    (pcase-let* ((`(,_ ,index ,_ ,suffixes . ,_) preview)
                  (target (+ (* (/ index hintsight-page-size) hintsight-page-size)
                             n -1)))
       (when (and (<= 1 n hintsight-page-size) (< target (length suffixes)))
@@ -304,6 +305,357 @@ While a preview shows, the keys of `hintsight-map' are active:
     (when hintsight--overlay (delete-overlay hintsight--overlay))
     (setq hintsight--timer nil
           hintsight--anchor nil)))
+
+;;; Suggestions from a language model
+
+(defcustom hintsight-llm-backend #'hintsight-llm-ollama
+  "Function that asks a language model how the text at point goes on.
+It takes the text before point, the text after point or nil, and a
+callback to call once with the suggestion or nil.  It returns a function
+that cancels the request."
+  :type 'function)
+
+(defcustom hintsight-llm-ollama-url "http://localhost:11434"
+  "Base URL of the ollama server that `hintsight-llm-ollama' asks."
+  :type 'string)
+
+(defcustom hintsight-llm-ollama-model "qwen2.5-coder:1.5b-base"
+  "Ollama model that `hintsight-llm-ollama' asks.
+A base model continues the text instead of answering it, and one trained
+for fill-in-the-middle also reads the text after point."
+  :type 'string)
+
+(defcustom hintsight-llm-prefix-size 2000
+  "Most characters of the text before point that go to the model.
+The text starts at the same place while it can, so that the model's
+cache serves the start it shares with the request before."
+  :type 'natnum)
+
+(defcustom hintsight-llm-log-file nil
+  "File that gets a line for each suggestion the preview stops showing.
+The line holds its source, its text, the text that commands took from it
+and those commands.  Nil keeps no log."
+  :type '(choice (const :tag "No log" nil) file))
+
+(defvar-keymap hintsight-llm-map
+  :doc "Keymap active while `hintsight-llm-mode' is on and a preview shows."
+  "M-f" #'completion-preview-insert-word)
+
+(defconst hintsight-llm--suffix-size 400
+  "Most characters of the text after point that go to the model.")
+
+(defvar hintsight-llm--error nil
+  "The error `hintsight-llm--report' showed last, until a request succeeds.")
+
+(defvar-local hintsight-llm--keys nil
+  "The alist that `hintsight-llm-mode' adds to `emulation-mode-map-alists'.")
+
+(defvar-local hintsight-llm--minimum nil
+  "(LOCAL . VALUE) of `completion-preview-minimum-symbol-length' before the mode.")
+
+(defvar-local hintsight-llm--anchor nil
+  "Marker where the text that goes to the model starts.")
+
+(defvar-local hintsight-llm--request nil
+  "(TOKEN POS CANCEL) of the request in flight, or nil.")
+
+(defvar-local hintsight-llm--suggestion nil
+  "(POS TEXT MS): the model's TEXT for what follows POS, after MS milliseconds.")
+
+(defvar-local hintsight-llm--shown nil
+  "Plist of the suggestion on screen after the last command, for the log.")
+
+(defun hintsight-llm--report (error)
+  "Show ERROR of a request, unless it is the one shown last."
+  (unless (equal error hintsight-llm--error)
+    (setq hintsight-llm--error error)
+    (message "hintsight-llm: %s" error)))
+
+(defun hintsight-llm--ollama-request (prefix suffix)
+  "Return the body of an ollama request for the text between PREFIX and SUFFIX."
+  (json-serialize
+   `(:model ,hintsight-llm-ollama-model
+     :prompt ,prefix
+     ,@(and suffix `(:suffix ,suffix))
+     :stream :false
+     :keep_alive "30m"
+     :options (:num_predict 16 :temperature 0 :stop ["\n"]))))
+
+(defun hintsight-llm--ollama-text (process output)
+  "Return the answer in OUTPUT of the finished PROCESS, or nil if it failed.
+An answer cut at its length limit loses its last word, likely cut too."
+  (let* ((reply (and (zerop (process-exit-status process))
+                     (condition-case nil
+                         (json-parse-string output :object-type 'plist
+                                            :null-object nil :false-object nil)
+                       (json-error nil))))
+         (text (plist-get reply :response)))
+    (if (and (stringp text) (not (plist-get reply :error)))
+        (progn
+          (setq hintsight-llm--error nil)
+          (if (and (equal (plist-get reply :done_reason) "length")
+                   (string-match "\\`\\(.*[^[:space:]]\\)[[:space:]]+[^[:space:]]+\\'"
+                                 text))
+              (match-string 1 text)
+            text))
+      (hintsight-llm--report (or (plist-get reply :error) (string-trim output)))
+      nil)))
+
+(defun hintsight-llm-ollama (prefix suffix callback)
+  "Ask ollama what goes between PREFIX and SUFFIX, and call CALLBACK with it.
+SUFFIX nil means nothing follows, and CALLBACK gets nil when the request
+fails.  Return a function that cancels the request."
+  (let* ((chunks nil)
+         (process
+          (make-process
+           :name "hintsight-llm"
+           :command (list "curl" "--silent" "--show-error" "--data-binary" "@-"
+                          "--header" "Content-Type: application/json"
+                          (concat (string-trim-right hintsight-llm-ollama-url "/+")
+                                  "/api/generate"))
+           :connection-type 'pipe
+           :coding 'utf-8-unix
+           :noquery t
+           ;; A process hands its output over in pieces, no sequence to map.
+           :filter (lambda (_ output) (push output chunks))
+           :sentinel (lambda (proc _)
+                       (unless (process-live-p proc)
+                         (funcall callback
+                                  (hintsight-llm--ollama-text
+                                   proc (apply #'concat (reverse chunks)))))))))
+    (process-send-string process (hintsight-llm--ollama-request prefix suffix))
+    (process-send-eof process)
+    (lambda ()
+      (set-process-sentinel process #'ignore)
+      (delete-process process))))
+
+(defun hintsight-llm--long-enough-p ()
+  "Non-nil where the preview would consult the capfs without the mode."
+  (let ((completion-preview-minimum-symbol-length (cdr hintsight-llm--minimum)))
+    (completion-preview-require-minimum-symbol-length)))
+
+(defun hintsight-llm--fits-p ()
+  "Non-nil while the text typed from the suggestion's start begins it."
+  (pcase hintsight-llm--suggestion
+    (`(,pos ,text . ,_)
+     (and (<= (point-min) pos (point))
+          (< (- (point) pos) (length text))
+          (string-prefix-p (buffer-substring-no-properties pos (point)) text)))))
+
+(defun hintsight-llm--applies-p ()
+  "Non-nil where the preview shows the model's suggestion."
+  (and (hintsight-llm--fits-p) (not (hintsight-llm--long-enough-p))))
+
+(defun hintsight-llm--inhibit-p ()
+  "Non-nil where neither the suggestion nor the capfs give the preview."
+  (not (or (hintsight-llm--long-enough-p) (hintsight-llm--fits-p))))
+
+(defun hintsight-llm--capf ()
+  "Complete the text typed since the model's suggestion started to all of it."
+  (when (hintsight-llm--applies-p)
+    (pcase-let ((`(,pos ,text . ,_) hintsight-llm--suggestion))
+      (list pos (point) (list text) :exclusive 'no :category 'hintsight-llm))))
+
+(defun hintsight-llm--word-start-p ()
+  "Non-nil when point follows whitespace that follows some text."
+  (and (memq (char-before) '(?\s ?\t ?\n))
+       (save-excursion
+         (skip-chars-backward " \t\n")
+         (< (point-min) (point)))))
+
+(defun hintsight-llm--wanted-p (pos)
+  "Non-nil while point is at POS or after text typed from it with no space."
+  (let ((here (point)))
+    (and (<= (point-min) pos here)
+         (save-excursion
+           (goto-char pos)
+           (skip-chars-forward "^ \t\n" here)
+           (= (point) here)))))
+
+(defun hintsight-llm--prefix-start ()
+  "Return where the text for the model starts, the same place while it can.
+It moves once point is `hintsight-llm-prefix-size' past it, to the first
+line start of the half of that span before point."
+  (let ((marker (or hintsight-llm--anchor
+                    (setq hintsight-llm--anchor (make-marker))))
+        (here (point)))
+    (unless (and (marker-position marker)
+                 (<= (max (point-min) (- here hintsight-llm-prefix-size)) marker here))
+      (let* ((half (max (point-min) (- here (/ hintsight-llm-prefix-size 2))))
+             (line (save-excursion
+                     (goto-char half)
+                     (if (bolp) (point) (pos-bol 2)))))
+        (set-marker marker (if (< line here) line half))))
+    (marker-position marker)))
+
+(defun hintsight-llm--suffix ()
+  "Return the text after point up to the end of the next line, or nil if blank."
+  (let ((text (buffer-substring-no-properties
+               (point) (min (pos-eol 2) (+ (point) hintsight-llm--suffix-size)))))
+    (and (string-match-p "[^[:space:]]" text) text)))
+
+(defun hintsight-llm--show ()
+  "Show the model's suggestion if it applies at point of the selected window."
+  (when (and completion-preview-mode
+             (eq (current-buffer) (window-buffer))
+             (hintsight-llm--applies-p))
+    (completion-preview--show)))
+
+(defun hintsight-llm--receive (buffer token pos spaces asked text)
+  "Keep TEXT, the answer for POS in BUFFER, if TOKEN is the request awaited.
+TEXT counts only when SPACES spaces and then a word start it.  ASKED is
+the time of the request."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (eq token (car hintsight-llm--request))
+        (setq hintsight-llm--request nil)
+        (when-let* (((stringp text))
+                    ((string-prefix-p (make-string spaces ?\s) text))
+                    (rest (string-trim-right (substring text spaces)))
+                    ((string-match-p "\\`[^[:space:]]" rest)))
+          (setq hintsight-llm--suggestion
+                (list pos rest (round (* 1000 (- (float-time) asked)))))
+          (hintsight-llm--show))))))
+
+(defun hintsight-llm--cancel ()
+  "Cancel the request in flight, if any."
+  (when-let* ((cancel (nth 2 hintsight-llm--request)))
+    (funcall cancel))
+  (setq hintsight-llm--request nil))
+
+(defun hintsight-llm--ask ()
+  "Ask the model how the text goes on from point, cancelling the request in flight."
+  (hintsight-llm--cancel)
+  (let* ((pos (point))
+         (before (buffer-substring-no-properties (hintsight-llm--prefix-start) pos))
+         ;; The model starts its answer with the spaces, as a token of its own.
+         (prompt (string-trim-right before " +"))
+         (spaces (- (length before) (length prompt)))
+         (buffer (current-buffer))
+         (token (make-symbol "request"))
+         (asked (float-time)))
+    (setq hintsight-llm--request (list token pos nil))
+    (let ((cancel (condition-case err
+                      (funcall hintsight-llm-backend prompt (hintsight-llm--suffix)
+                               (lambda (text)
+                                 (hintsight-llm--receive buffer token pos spaces asked text)))
+                    (error (hintsight-llm--report (error-message-string err))
+                           (setq hintsight-llm--request nil)))))
+      ;; A backend that answers at once has cleared the request already.
+      (when (eq token (car hintsight-llm--request))
+        (setq hintsight-llm--request (list token pos cancel))))))
+
+(defun hintsight-llm--on-screen ()
+  "Return a plist of the suggestion that the preview shows, or nil."
+  (pcase (hintsight--preview)
+    (`(,beg ,index ,common ,suffixes ,props)
+     (let ((source (plist-get props :category)))
+       (list :source source :beg beg :common common :suffixes suffixes
+             :text (substring-no-properties (concat common (nth index suffixes)))
+             :ms (and (eq source 'hintsight-llm) (nth 2 hintsight-llm--suggestion)))))))
+
+(defun hintsight-llm--took (shown)
+  "Return the text that the last command took from SHOWN, a suggestion.
+Nil when it took nothing, or typed the character of its key."
+  (let ((from (plist-get shown :point))
+        (beg (plist-get shown :beg)))
+    (and (< from (point))
+         (<= (point-min) beg from)
+         (not (and (characterp last-command-event)
+                   (= (point) (1+ from))
+                   (eq (char-before) last-command-event)))
+         (let ((typed (buffer-substring-no-properties beg (point)))
+               (common (plist-get shown :common)))
+           (seq-some (lambda (suffix) (string-prefix-p typed (concat common suffix)))
+                     (plist-get shown :suffixes)))
+         (buffer-substring-no-properties from (point)))))
+
+(defun hintsight-llm--log (shown)
+  "Append a line about SHOWN, a suggestion gone from the screen, to the log."
+  (with-demoted-errors "hintsight-llm: %S"
+    (write-region (concat (prin1-to-string
+                           (list :time (format-time-string "%FT%T%z")
+                                 :source (plist-get shown :source)
+                                 :text (plist-get shown :text)
+                                 :taken (plist-get shown :taken)
+                                 :commands (plist-get shown :commands)
+                                 :ms (plist-get shown :ms)))
+                          "\n")
+                  nil hintsight-llm-log-file 'append 'silent)))
+
+(defun hintsight-llm--track ()
+  "Note what the last command took from the suggestion shown; log one gone."
+  (let* ((old hintsight-llm--shown)
+         (took (and old (hintsight-llm--took old)))
+         ;; The command, not its keys: evil's repeat recording clears those first.
+         (old (if took
+                  (thread-first (copy-sequence old)
+                                (plist-put :taken (concat (plist-get old :taken) took))
+                                (plist-put :commands (append (plist-get old :commands)
+                                                             (list this-command))))
+                old))
+         (new (hintsight-llm--on-screen)))
+    (if (and old new
+             (equal (plist-get old :beg) (plist-get new :beg))
+             (equal (plist-get old :text) (plist-get new :text))
+             (eq (plist-get old :source) (plist-get new :source)))
+        (setq hintsight-llm--shown (plist-put (copy-sequence old) :point (point)))
+      (when old (hintsight-llm--log old))
+      (setq hintsight-llm--shown (and new (plist-put new :point (point)))))))
+
+(defun hintsight-llm--post-command ()
+  "Drop what no longer fits, ask at a word start, and track what shows."
+  (unless (hintsight-llm--fits-p)
+    (setq hintsight-llm--suggestion nil))
+  (when-let* ((pos (nth 1 hintsight-llm--request))
+              ((not (hintsight-llm--wanted-p pos))))
+    (hintsight-llm--cancel))
+  (when (and completion-preview-mode
+             (not buffer-read-only)
+             (completion-preview-require-certain-commands)
+             (hintsight-llm--word-start-p)
+             (not hintsight-llm--suggestion)
+             (not (eql (point) (nth 1 hintsight-llm--request)))
+             (not (hintsight-llm--long-enough-p)))
+    (hintsight-llm--ask))
+  (when hintsight-llm-log-file
+    (hintsight-llm--track)))
+
+;;;###autoload
+(define-minor-mode hintsight-llm-mode
+  "Show a language model's guess of the next words at word starts.
+Experimental.  While a preview shows, `hintsight-llm-map' is active:
+
+\\{hintsight-llm-map}"
+  :lighter nil
+  (if hintsight-llm-mode
+      (progn
+        (unless hintsight-llm--minimum
+          (setq hintsight-llm--minimum
+                (cons (local-variable-p 'completion-preview-minimum-symbol-length)
+                      completion-preview-minimum-symbol-length)))
+        ;; The preview asks no capf at a word start unless this is nil.
+        (setq-local completion-preview-minimum-symbol-length nil)
+        (add-hook 'completion-at-point-functions #'hintsight-llm--capf -90 t)
+        (add-hook 'completion-preview-inhibit-functions #'hintsight-llm--inhibit-p nil t)
+        (add-hook 'post-command-hook #'hintsight-llm--post-command 90 t)
+        (setq hintsight-llm--keys `((completion-preview-active-mode . ,hintsight-llm-map)))
+        (add-to-list 'emulation-mode-map-alists 'hintsight-llm--keys))
+    (hintsight-llm--cancel)
+    (pcase hintsight-llm--minimum
+      (`(t . ,value) (setq-local completion-preview-minimum-symbol-length value))
+      (`(nil . ,_) (kill-local-variable 'completion-preview-minimum-symbol-length)))
+    (remove-hook 'completion-at-point-functions #'hintsight-llm--capf t)
+    (remove-hook 'completion-preview-inhibit-functions #'hintsight-llm--inhibit-p t)
+    (remove-hook 'post-command-hook #'hintsight-llm--post-command t)
+    (when hintsight-llm--anchor
+      (set-marker hintsight-llm--anchor nil))
+    (mapc #'kill-local-variable '(hintsight-llm--minimum hintsight-llm--keys
+                                  hintsight-llm--anchor hintsight-llm--suggestion
+                                  hintsight-llm--shown))
+    (unless (seq-some (lambda (buffer) (buffer-local-value 'hintsight-llm-mode buffer))
+                      (buffer-list))
+      (setq emulation-mode-map-alists (remq 'hintsight-llm--keys emulation-mode-map-alists)))))
 
 (provide 'hintsight)
 ;;; hintsight.el ends here

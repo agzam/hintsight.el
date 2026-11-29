@@ -1,6 +1,8 @@
 #+title: Changelog
 
 * 0.1.0 (unreleased)
+- Needs Emacs 31.1 or newer.
 - =hintsight-mode= draws a page of completion-preview candidates in a bar on the screen row next to point.
 - =M-1= .. =M-5= insert a candidate of the page while a preview shows.
+- =hintsight-llm-mode= (experimental) previews a language model's guess of the next words at word starts, from a local ollama by default; =M-f= takes one word of it.
 - Specs in batch, display tests in =emacs -nw= under tmux, and a pixel check for GUI frames.

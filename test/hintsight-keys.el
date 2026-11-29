@@ -312,6 +312,48 @@ Signal an error when no answer comes within SECONDS, 30 by default."
                         (equal (plist-get facts :current) "barrel"))
                    facts))))
 
+   (cons "a space after a word asks the model, and the preview shows its answer"
+         (lambda ()
+           (hintsight-keys--reset "word \nlast\n" "word "
+                                  '(hintsight-keys-llm-answer " jumps over"))
+           (hintsight-keys--type "fox" 'Space)
+           (let ((after (hintsight-keys--eval '(hintsight-keys-after-string)))
+                 (facts (hintsight-keys--facts)))
+             (cons (and (equal after "jumps over")
+                        (equal (plist-get facts :text) "¹jumps over")
+                        (equal (plist-get facts :side) 1))
+                   (list :after after :facts facts)))))
+
+   (cons "M-f takes one word of the model's suggestion"
+         (lambda ()
+           (hintsight-keys--reset "word \nlast\n" "word "
+                                  '(hintsight-keys-llm-answer " jumps over"))
+           (hintsight-keys--type "fox" 'Space)
+           (let ((shown (hintsight-keys--eval '(hintsight-keys-after-string))))
+             (hintsight-keys--type 'M-f)
+             (let ((after (hintsight-keys--eval '(hintsight-keys-after-string)))
+                   (line (hintsight-keys--eval
+                          '(save-excursion
+                             (goto-char (point-min))
+                             (buffer-substring-no-properties (point) (pos-eol))))))
+               (cons (and (equal shown "jumps over")
+                          (equal line "word fox jumps")
+                          (equal after " over"))
+                     (list :shown shown :line line :after after))))))
+
+   (cons "a character the suggestion does not go on with clears it"
+         (lambda ()
+           (hintsight-keys--reset "word \nlast\n" "word "
+                                  '(hintsight-keys-llm-answer " jumps over"))
+           (hintsight-keys--type "fox" 'Space)
+           (let ((shown (hintsight-keys--eval '(hintsight-keys-after-string))))
+             (hintsight-keys--type "x")
+             (let ((after (hintsight-keys--eval '(hintsight-keys-after-string)))
+                   (bar (hintsight-keys--bar-p))
+                   (kept (hintsight-keys--eval 'hintsight-llm--suggestion)))
+               (cons (and (equal shown "jumps over") (not after) (not bar) (not kept))
+                     (list :shown shown :after after :bar bar :kept kept))))))
+
    (cons "the bar leaves the window the user switched away from"
          (lambda ()
            (hintsight-keys--reset hintsight-keys--below "word ")

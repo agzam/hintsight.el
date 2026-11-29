@@ -36,6 +36,21 @@
                 '(metadata (cycle-sort-function . identity))
               (complete-with-action action hintsight-keys-words string pred))))))
 
+(defvar-local hintsight-keys-llm-answer nil
+  "What the stub model answers in the fixture buffer; nil keeps the LLM mode off.")
+
+(defun hintsight-keys--backend (_prefix _suffix callback)
+  "Answer CALLBACK with `hintsight-keys-llm-answer' a little later, as a server does."
+  (let ((timer (run-at-time 0.05 nil callback hintsight-keys-llm-answer)))
+    (lambda () (cancel-timer timer))))
+
+(setq hintsight-llm-backend #'hintsight-keys--backend)
+
+(defun hintsight-keys-after-string ()
+  "Return the text that the preview shows after point, or nil."
+  (and completion-preview-active-mode
+       (substring-no-properties (overlay-get completion-preview--overlay 'after-string))))
+
 (defun hintsight-keys-reset (text after settings)
   "Show TEXT alone in the frame with point after AFTER and SETTINGS set.
 SETTINGS is a list of (VARIABLE VALUE), each local to the fixture buffer."
@@ -50,6 +65,8 @@ SETTINGS is a list of (VARIABLE VALUE), each local to the fixture buffer."
   (pcase-dolist (`(,variable ,value) settings)
     (set (make-local-variable variable) value))
   (completion-preview-mode)
+  (when hintsight-keys-llm-answer
+    (hintsight-llm-mode))
   (goto-char (point-min))
   (search-forward after)
   (set-window-start (selected-window) (point-min))
