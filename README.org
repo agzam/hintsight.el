@@ -2,7 +2,7 @@
 
 [[https://github.com/agzam/hintsight.el/actions/workflows/run-tests.yml][https://github.com/agzam/hintsight.el/actions/workflows/run-tests.yml/badge.svg]]
 
-The built-in completion preview of Emacs 30 shows one candidate at a time, after point. hintsight lists a page of them in a bar on the screen row next to point, numbered, with the shown one highlighted. Typed =bar=, the preview shows =rel=:
+The built-in completion preview shows one candidate at a time, after point. hintsight lists a page of them in a bar on the screen row next to point, numbered, with the shown one highlighted. Typed =bar=, the preview shows =rel=:
 
 #+begin_example
 word barrel
@@ -32,7 +32,7 @@ The bar marks the current candidate, so completion-preview's own message after c
 
 * Installation
 
-It needs Emacs 30.1 or newer, the first release with completion-preview.
+It needs Emacs 31.1 or newer.
 
 #+begin_src emacs-lisp
 (use-package hintsight
@@ -49,11 +49,11 @@ It needs Emacs 30.1 or newer, the first release with completion-preview.
 | =hintsight-height=        | height of the bar relative to the text, 0.75 at first |
 | =hintsight-number-height= | height of the numbers relative to the candidates, 1.2 |
 
-| face                | what it draws                    |
-|---------------------+----------------------------------|
-| =hintsight-bar=     | the bar, from =tooltip=          |
-| =hintsight-current= | the current candidate            |
-| =hintsight-number=  | the number before each candidate |
+| face                | what it draws                           |
+|---------------------+-----------------------------------------|
+| =hintsight-bar=     | the bar, in colors taken from the theme |
+| =hintsight-current= | the current candidate                   |
+| =hintsight-number=  | the number before each candidate        |
 
 A page of more than five candidates needs keys for the numbers past five in =hintsight-map=: =hintsight-insert= takes its number from the digit of its key.
 
