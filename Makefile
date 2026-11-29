@@ -43,6 +43,7 @@ $(ELPA_DIR): | $(SANDBOX_DIR)
 	@echo "Installing dependencies..."
 	$(EMACS_BATCH) \
 	--eval "(package-refresh-contents)" \
+	--eval "(package-install 'cape)" \
 	--eval "(package-install 'buttercup)" \
 	--eval "(package-install 'package-lint)" \
 	--eval "(package-install 'pkg-info)"

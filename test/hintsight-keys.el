@@ -87,6 +87,7 @@ Signal an error when no answer comes within SECONDS, 30 by default."
      ;; A screen TERM keeps Emacs from querying the terminal at startup.
      "TERM=screen-256color"
      (concat "HINTSIGHT_KEYS_LISP=" hintsight-keys--lisp)
+     (concat "HINTSIGHT_KEYS_ELPA=" package-user-dir)
      (concat "HINTSIGHT_KEYS_SOCKETS=" sockets)
      (expand-file-name invocation-name invocation-directory)
      "-nw" "-Q" "--init-directory" (expand-file-name "init" hintsight-keys--dir)
@@ -311,6 +312,22 @@ Signal an error when no answer comes within SECONDS, 30 by default."
              (cons (and (hintsight-keys--placed facts 1 (length hintsight-keys--page))
                         (equal (plist-get facts :current) "barrel"))
                    facts))))
+
+   (cons "buffer words lead the bar, the nearest first, and words of the list follow"
+         (lambda ()
+           (let ((list (expand-file-name "words.txt" hintsight-keys--dir)))
+             (with-temp-file list (insert "barley\nbarrel\nbargain\n"))
+             (hintsight-keys--reset "barnacle\nbaroque baritone\nword \n" "word "
+                                    '(completion-at-point-functions
+                                      (hintsight-completion-at-point))
+                                    (list 'hintsight-word-file list))
+             (hintsight-keys--eval '(progn (hintsight--word-index) t))
+             (hintsight-keys--type "bar")
+             (let ((facts (hintsight-keys--facts)))
+               (cons (and (equal (plist-get facts :text)
+                                 "¹baritone  ²baroque  ³barnacle  ⁴barley  ⁵barrel →")
+                          (equal (plist-get facts :current) "baritone"))
+                     facts)))))
 
    (cons "a space after a word asks the model, and the preview shows its first word"
          (lambda ()

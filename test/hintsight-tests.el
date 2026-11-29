@@ -11,9 +11,11 @@
 ;;; Code:
 
 (require 'buttercup)
+(require 'cl-lib)
 (require 'completion-preview)
-;; Loading the source expands its macros, which loads their libraries;
-;; load them first, so the snapshot below holds only what hintsight adds.
+;; Loading the source loads cape and the libraries of its macros; load
+;; them first, so the snapshot below holds only what hintsight adds.
+(require 'cape)
 (require 'easy-mmode)
 (require 'map)
 (require 'pcase)
@@ -690,6 +692,236 @@ Its accent reads at 3.9 against its background, short of 4.5.")
         (expect (overlay-buffer hintsight--overlay) :to-be nil)
         (expect hintsight--timer :to-be nil)
         (expect (memq pending timer-idle-list) :to-be nil)))))
+
+;;; Candidates: words near point, then frequent words
+
+(defmacro hintsight-tests--with-words (words &rest body)
+  "Run BODY with WORDS, one per line, as the word list, read already."
+  (declare (indent 1))
+  `(let* ((file (make-temp-file "hintsight-words" nil ".txt"
+                                (concat (string-join ,words "\n") "\n")))
+          (hintsight-word-file file)
+          (hintsight--word-cache nil))
+     (unwind-protect
+         (progn (hintsight--word-index) ,@body)
+       (delete-file file))))
+
+(defun hintsight-tests--around-point (above below)
+  "Fill the current buffer with ABOVE, then BELOW, and leave point between."
+  (insert above)
+  (save-excursion (insert below)))
+
+(describe "hintsight--word-index"
+  (it "files the words of three letters or more under their lowercase start"
+    (hintsight-tests--with-words '("Alpha" "al" "alpine")
+      (expect (gethash "alp" (hintsight--word-index)) :to-equal '("Alpha" "alpine"))
+      (expect (gethash "al" (hintsight--word-index)) :to-be nil)))
+
+  (it "reads the fallback list while its own file is missing"
+    (hintsight-tests--with-words '("fallback")
+      (let ((hintsight-word-fallback hintsight-word-file)
+            (hintsight-word-file (expand-file-name (make-temp-name "hintsight-missing")
+                                                   temporary-file-directory))
+            (hintsight--word-cache nil))
+        (expect (gethash "fal" (hintsight--word-index)) :to-equal '("fallback")))))
+
+  (it "reads the new file once the file name changes"
+    (hintsight-tests--with-words '("alpine")
+      (expect (gethash "alp" (hintsight--word-index)) :to-equal '("alpine"))
+      (let ((hintsight-word-file (make-temp-file "hintsight-words" nil ".txt" "alphabet\n")))
+        (unwind-protect
+            (expect (gethash "alp" (hintsight--word-index)) :to-equal '("alphabet"))
+          (delete-file hintsight-word-file))))))
+
+(describe "hintsight--words"
+  (it "lists the words that start with the prefix, in file order"
+    ;; "other" holds the prefix past its start; "the" is the prefix itself
+    (hintsight-tests--with-words '("the" "there" "other" "them" "theory")
+      (expect (hintsight--words "the") :to-equal '("there" "them" "theory"))))
+
+  (it "keeps the prefix as typed"
+    (hintsight-tests--with-words '("president" "January")
+      (expect (hintsight--words "Pre") :to-equal '("President"))
+      (expect (hintsight--words "jan") :to-equal '("january"))))
+
+  (it "upcases the rest after an all-caps prefix"
+    (hintsight-tests--with-words '("president")
+      (expect (hintsight--words "PRE") :to-equal '("PRESIDENT"))))
+
+  (it "offers one word for two that differ only in case"
+    (hintsight-tests--with-words '("Press" "press")
+      (expect (hintsight--words "pre") :to-equal '("press"))))
+
+  (it "offers nothing under three characters"
+    (hintsight-tests--with-words '("president")
+      (expect (hintsight--words "pr") :to-be nil)))
+
+  (it "offers nothing until the list is read, and reads it once Emacs is idle"
+    (hintsight-tests--with-words '("alpine")
+      (let ((hintsight--word-cache nil)
+            (hintsight--word-timer nil))
+        (unwind-protect
+            (let ((first (hintsight--words "alp"))
+                  (timer hintsight--word-timer))
+              (expect first :to-be nil)
+              (expect (memq timer timer-idle-list) :to-be-truthy)
+              (expect (hintsight--words "alp") :to-be nil)
+              (expect hintsight--word-timer :to-be timer)
+              (timer-event-handler timer)
+              (expect hintsight--word-timer :to-be nil)
+              (expect (hintsight--words "alp") :to-equal '("alpine")))
+          (when hintsight--word-timer
+            (cancel-timer hintsight--word-timer)))))))
+
+(describe "hintsight-fetch-words"
+  :var (file)
+  (before-each
+    (setq file (make-temp-file "hintsight-words" nil ".txt"))
+    (spy-on 'url-insert-file-contents :and-call-fake
+            (lambda (&rest _)
+              (insert "the\t9\nporn\t8\nzzqx\t7\njanuary\t6\nai\t5\nprogram\t4\n"))))
+  (after-each (delete-file file))
+
+  (it "keeps what aspell accepts, capitalized when only that form passes"
+    (spy-on 'executable-find :and-return-value "/bin/aspell")
+    (spy-on 'hintsight--misspelled :and-call-fake
+            (lambda (words)
+              (let ((set (make-hash-table :test #'equal)))
+                (dolist (word (seq-intersection words '("zzqx" "january" "Zzqx")) set)
+                  (puthash word t set)))))
+    (let ((hintsight-word-file file)
+          (hintsight--word-cache 'stale))
+      (hintsight-fetch-words)
+      (expect hintsight--word-cache :to-be nil))
+    (expect (with-temp-buffer (insert-file-contents file) (buffer-string))
+            :to-equal "the\nJanuary\nprogram\n"))
+
+  (it "keeps every listed word without aspell, minus slurs and short words"
+    (spy-on 'executable-find :and-return-value nil)
+    (let ((hintsight-word-file file))
+      (hintsight-fetch-words))
+    (expect (with-temp-buffer (insert-file-contents file) (buffer-string))
+            :to-equal "the\nzzqx\njanuary\nprogram\n")))
+
+(describe "hintsight--sort-by-proximity"
+  (it "puts words above point first, nearest first, then words below"
+    (with-temp-buffer
+      (text-mode)
+      (hintsight-tests--around-point "alpha1 alpha22 alpha333\nalp" "\nalpha4444 alpha55555\n")
+      (expect (hintsight--sort-by-proximity
+               '("alpha55555" "alpha1" "alphazzz" "alpha4444" "alpha22" "alpha333"))
+              :to-equal
+              '("alpha333" "alpha22" "alpha1" "alpha4444" "alpha55555" "alphazzz"))))
+
+  (it "keeps the order of words that do not occur near point"
+    (with-temp-buffer
+      (text-mode)
+      (hintsight-tests--around-point "alpha1\nalp" "")
+      (expect (hintsight--sort-by-proximity '("alphaz" "alphay" "alpha1"))
+              :to-equal '("alpha1" "alphaz" "alphay"))))
+
+  (it "does not count the symbol point is in"
+    (with-temp-buffer
+      (text-mode)
+      (hintsight-tests--around-point "alpha" "bet\nalphanumeric\n")
+      (expect (hintsight--sort-by-proximity '("alphabet" "alphanumeric"))
+              :to-equal '("alphanumeric" "alphabet"))))
+
+  (it "reads whole symbols of the mode"
+    (with-temp-buffer
+      (emacs-lisp-mode)
+      (hintsight-tests--around-point "(with-current-buffer-window)\n(with-cur" "")
+      (expect (hintsight--sort-by-proximity '("with-current-buffer" "with-current-buffer-window"))
+              :to-equal '("with-current-buffer-window" "with-current-buffer"))))
+
+  (it "ignores words farther than `hintsight-near-point-chars'"
+    (with-temp-buffer
+      (text-mode)
+      (hintsight-tests--around-point (concat "alpha1" (make-string 50 ?\s) "alp") "")
+      (let ((hintsight-near-point-chars 20))
+        (expect (hintsight--sort-by-proximity '("alphaz" "alpha1"))
+                :to-equal '("alphaz" "alpha1")))))
+
+  (it "leaves a single candidate alone"
+    (with-temp-buffer
+      (hintsight-tests--around-point "alpha1\nalp" "")
+      (expect (hintsight--sort-by-proximity '("alphaz")) :to-equal '("alphaz")))))
+
+(describe "hintsight-sort"
+  (it "ranks words near point first, then the shortest"
+    (with-temp-buffer
+      (text-mode)
+      (hintsight-tests--around-point "alphabet soup\nalp" "")
+      (expect (hintsight-sort (list "alphas" "alphanumeric" "alphabet" "alpha"))
+              :to-equal '("alphabet" "alpha" "alphas" "alphanumeric"))))
+
+  (it "sorts words of one length alphabetically"
+    (with-temp-buffer
+      (expect (hintsight-sort (list "bb" "ab" "a")) :to-equal '("a" "ab" "bb")))))
+
+(defun hintsight-tests--complete (text words &optional then)
+  "Call `hintsight-completion-at-point' at the end of TEXT, dabbrev finding WORDS.
+Return its result, or what THEN returns when called with it in the buffer."
+  (with-temp-buffer
+    (text-mode)
+    (hintsight-tests--around-point text "")
+    (cl-letf (((symbol-function 'cape-dabbrev)
+               (lambda ()
+                 (list (save-excursion (skip-syntax-backward "w_") (point))
+                       (point) words :exclusive 'no))))
+      (funcall (or then #'identity) (hintsight-completion-at-point)))))
+
+(defun hintsight-tests--candidates (result)
+  "Return the candidates of capf RESULT, in its table's order."
+  (all-completions "" (nth 2 result)))
+
+(describe "hintsight-completion-at-point"
+  (it "offers buffer words nearest first, then words of the list not among them"
+    (hintsight-tests--with-words '("alpine" "alpha1" "alpaca")
+      (expect (hintsight-tests--candidates
+               (hintsight-tests--complete "alpha22 alpha1\nalp" '("alpha22" "alpha1")))
+              :to-equal '("alpha1" "alpha22" "alpine" "alpaca"))))
+
+  (it "names the source of each candidate for a picker"
+    (hintsight-tests--with-words '("alpine")
+      (let* ((props (nthcdr 3 (hintsight-tests--complete "alpha1\nalp" '("alpha1"))))
+             (label (plist-get props :annotation-function)))
+        (expect (mapcar label '("alpha1" "alpine")) :to-equal '(" Dabbrev" " Dict"))
+        (expect (plist-get props :category) :to-be 'hintsight-words))))
+
+  (it "adds no word of the list to a symbol that is not a plain word"
+    (hintsight-tests--with-words '("foo-bar-baz")
+      (expect (hintsight-tests--candidates
+               (hintsight-tests--complete "foo-bar\nfoo-ba" '("foo-bar")))
+              :to-equal '("foo-bar"))))
+
+  (it "keeps its own order through its table's metadata"
+    (hintsight-tests--with-words '("alpine")
+      (let ((metadata (cdr (completion-metadata
+                            "" (nth 2 (hintsight-tests--complete "alp" nil)) nil))))
+        (expect (alist-get 'cycle-sort-function metadata) :to-be 'identity)
+        (expect (alist-get 'category metadata) :to-be 'hintsight-words))))
+
+  (it "keeps that order in the preview, whatever its sort function"
+    (hintsight-tests--with-words '("alpine" "alphabet" "alpaca")
+      (let ((completion-preview-sort-function #'reverse))
+        (expect (hintsight-tests--complete
+                 "alp" nil
+                 (lambda (result)
+                   (pcase-let* ((`(,beg ,end ,table . ,props) result)
+                                (`(,_ ,common ,suffixes)
+                                 (completion-preview--try-table table beg end props)))
+                     (mapcar (lambda (suffix) (concat common suffix)) suffixes))))
+                :to-equal '("alpine" "alphabet" "alpaca")))))
+
+  (it "completes from the words that cape-dabbrev finds in the buffer"
+    (hintsight-tests--with-words '("alpine")
+      (with-temp-buffer
+        (text-mode)
+        (hintsight-tests--around-point "alphabet soup alpaca\nalp" "")
+        (let ((cape-dabbrev-buffer-function (lambda () (list (current-buffer)))))
+          (expect (hintsight-tests--candidates (hintsight-completion-at-point))
+                  :to-equal '("alpaca" "alphabet" "alpine")))))))
 
 ;;; Suggestions from a language model
 

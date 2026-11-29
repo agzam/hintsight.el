@@ -6,4 +6,6 @@
 - =M-1= .. =M-5= insert a candidate of the page while a preview shows.
 - The bar takes its colors from the theme: the default background tinted toward the text, the words a shade stronger than the buffer's, the numbers and the current candidate in the color of =completions-common-part=. Colors that a theme or the user sets on the faces win.
 - =hintsight-llm-mode= (experimental) previews a language model's guess of the next word at word starts, from a local ollama by default.
+- =hintsight-completion-at-point= completes the word at point from the words of the buffers, nearest first, then from a list of frequent words; =hintsight-fetch-words= writes that list from Peter Norvig's counts of web words, checked by aspell when it is installed. Needs cape.
+- =hintsight-sort=, for =completion-preview-sort-function=, puts the candidates that occur near point first, then the shortest.
 - Specs in batch, display tests in =emacs -nw= under tmux, and a pixel check for GUI frames.

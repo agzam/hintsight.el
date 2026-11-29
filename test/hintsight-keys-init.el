@@ -3,14 +3,18 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;
 ;;; Commentary:
-;; hintsight from HINTSIGHT_KEYS_LISP, a fixture buffer that completes
-;; "bar" to seven words, and a server through which the runner resets the
-;; buffer, waits for the bar and asks where the display engine drew it.
+;; hintsight from HINTSIGHT_KEYS_LISP and cape from HINTSIGHT_KEYS_ELPA, a
+;; fixture buffer that completes "bar" to seven words, and a server through
+;; which the runner resets the buffer, waits for the bar and asks where the
+;; display engine drew it.
 ;;
 ;;; Code:
 
 ;; A native compilation started here would outlive the Emacs the run kills.
 (setq native-comp-jit-compilation nil)
+(when-let* ((elpa (getenv "HINTSIGHT_KEYS_ELPA")))
+  (setq package-user-dir elpa)
+  (package-initialize))
 (add-to-list 'load-path (getenv "HINTSIGHT_KEYS_LISP"))
 (require 'hintsight)
 (require 'server)
