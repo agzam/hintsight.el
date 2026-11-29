@@ -1,0 +1,85 @@
+#+title: hintsight.el
+
+[[https://github.com/agzam/hintsight.el/actions/workflows/run-tests.yml][https://github.com/agzam/hintsight.el/actions/workflows/run-tests.yml/badge.svg]]
+
+The built-in completion preview of Emacs 30 shows one candidate at a time, after point. hintsight lists a page of them in a bar on the screen row next to point, numbered, with the shown one highlighted. Typed =bar=, the preview shows =rel=:
+
+#+begin_example
+word barrel
+     ¹barrel  ²baroque  ³barnacle  ⁴barometer  ⁵barracuda →
+#+end_example
+
+The bar covers the text of that row while the preview shows and gives it back after, so no line moves or rewraps. On the last row of the window the bar goes to the row above. Emacs draws it once it is idle, so a key shows on screen before its bar is worked out.
+
+* Usage
+
+#+begin_src emacs-lisp
+(global-completion-preview-mode)
+(hintsight-mode)
+#+end_src
+
+While a preview shows, =M-1= .. =M-5= insert the candidate with that number on the bar. The keys live in =hintsight-map=, active only while a preview shows; there they take precedence over the keys of other minor modes, as company's =M-digit= keys do. Without a preview, =M-1= .. =M-5= keep their usual meaning. Cycling the preview moves the highlight, and past the fifth candidate the bar turns its page. completion-preview binds no keyboard key to cycling: give =completion-preview-next-candidate= and =completion-preview-prev-candidate= keys of your own in =completion-preview-active-mode-map=.
+
+To keep =M-1= .. =M-5= as prefix arguments:
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'hintsight
+  (dolist (key '("M-1" "M-2" "M-3" "M-4" "M-5"))
+    (keymap-unset hintsight-map key t)))
+#+end_src
+
+The bar marks the current candidate, so completion-preview's own message after cycling only repeats it: =(setopt completion-preview-message-format nil)= turns that off.
+
+* Installation
+
+It needs Emacs 30.1 or newer, the first release with completion-preview.
+
+#+begin_src emacs-lisp
+(use-package hintsight
+  :vc (:url "https://github.com/agzam/hintsight.el" :rev :newest)
+  :after completion-preview
+  :config (hintsight-mode))
+#+end_src
+
+* Customization
+
+| option                    | what it holds                                         |
+|---------------------------+-------------------------------------------------------|
+| =hintsight-page-size=     | candidates on one page of the bar, 5 at first         |
+| =hintsight-height=        | height of the bar relative to the text, 0.75 at first |
+| =hintsight-number-height= | height of the numbers relative to the candidates, 1.2 |
+
+| face                | what it draws                    |
+|---------------------+----------------------------------|
+| =hintsight-bar=     | the bar, from =tooltip=          |
+| =hintsight-current= | the current candidate            |
+| =hintsight-number=  | the number before each candidate |
+
+A page of more than five candidates needs keys for the numbers past five in =hintsight-map=: =hintsight-insert= takes its number from the digit of its key.
+
+* Prior art
+
+- The =*Completions*= buffer lists every candidate, in a window of its own.
+- [[https://github.com/minad/corfu][corfu]] and [[https://github.com/company-mode/company-mode][company]] list candidates in a popup at point; company inserts one with =M-digit=, as hintsight does.
+- [[https://code.bsdgeek.org/adam/corfu-candidate-overlay][corfu-candidate-overlay]] shows corfu's first candidate after point, the way completion-preview does.
+
+hintsight keeps completion-preview's one candidate after point and adds the list as a row of text, with no popup or child frame, so it works the same in a terminal.
+
+* Development
+
+#+begin_src sh
+make deps           # buttercup, package-lint
+make test           # unit tests
+make test-keys      # real keys into emacs -nw under tmux
+make lint           # package-lint
+make checkdoc
+make check-compile
+make melpazoid      # the checks a MELPA reviewer runs
+make sandbox        # emacs -Q with hintsight-mode on
+#+end_src
+
+=test/hintsight-gui-check.el= measures the bar in a GUI frame: load it in a running Emacs and call =hintsight-gui-check=.
+
+* License
+
+GPL-3.0-or-later. See [[file:LICENSE][LICENSE]].

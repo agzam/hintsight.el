@@ -1,4 +1,6 @@
 #+title: Changelog
 
 * 0.1.0 (unreleased)
-- Initial implementation.
+- =hintsight-mode= draws a page of completion-preview candidates in a bar on the screen row next to point.
+- =M-1= .. =M-5= insert a candidate of the page while a preview shows.
+- Specs in batch, display tests in =emacs -nw= under tmux, and a pixel check for GUI frames.
