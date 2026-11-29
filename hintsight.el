@@ -1,4 +1,4 @@
-;;; hintsight.el --- Show completion-preview candidates in a bar next to point -*- lexical-binding: t; -*-
+;;; hintsight.el --- Better completion-preview candidates, shown in a bar -*- lexical-binding: t; -*-
 ;;
 ;; Copyright (C) 2026 Ag Ibragimov
 ;;
@@ -17,10 +17,10 @@
 
 ;;; Commentary:
 
-;; The built-in completion preview shows one candidate at a time.
-;; `hintsight-mode' lists a page of them in a bar on the screen row next
-;; to point, numbered, the shown one highlighted; M-1 to M-5 insert the
-;; candidate with that number.  It works wherever the preview is on.
+;; `hintsight-mode' lists a page of completion-preview's candidates in a
+;; bar next to point; M-1 to M-5 insert them.  For better candidates,
+;; `hintsight-completion-at-point' offers buffer words, the nearest first,
+;; then frequent words, and `hintsight-sort' puts words near point first.
 
 ;;; Code:
 
@@ -30,7 +30,7 @@
 (require 'subr-x)
 
 (defgroup hintsight nil
-  "Candidates of the completion preview in a bar next to point."
+  "Better candidates for the completion preview, and a bar that lists them."
   :group 'completion-preview
   :prefix "hintsight-")
 

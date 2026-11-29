@@ -11,6 +11,8 @@ word barrel
 
 The bar covers the text of that row while the preview shows and gives it back after, so no line moves or rewraps. On the last row of the window the bar goes to the row above. Emacs draws it once it is idle, so a key shows on screen before its bar is worked out.
 
+hintsight also gives the preview better candidates. Its completion function offers the words of your buffers, the nearest to point first, then frequent English words, the most frequent first. Its sort puts the candidates of any other completion function that occur near point first.
+
 * Usage
 
 #+begin_src emacs-lisp
@@ -30,24 +32,42 @@ To keep =M-1= .. =M-5= as prefix arguments:
 
 The bar marks the current candidate, so completion-preview's own message after cycling only repeats it: =(setopt completion-preview-message-format nil)= turns that off.
 
+** Candidates
+
+#+begin_src emacs-lisp
+(add-hook 'completion-at-point-functions #'hintsight-completion-at-point)
+(setopt completion-preview-sort-function #'hintsight-sort)
+#+end_src
+
+=hintsight-completion-at-point= completes the word at point from the words that cape's =cape-dabbrev= finds in your buffers, the nearest to point first, then from a list of frequent words. Words of the list follow only a prefix made of letters. The preview keeps that order, whatever its sort function. =hintsight-sort= orders the candidates of every other completion function: those that occur near point first, then the shortest.
+
+=M-x hintsight-fetch-words= writes the list from Peter Norvig's counts of the most frequent words on the web, keeping the words that aspell accepts when it is installed. Emacs reads the list once it is idle, the first time it is needed, so no key waits for it; until then only buffer words show.
+
 * Installation
 
-It needs Emacs 31.1 or newer.
+It needs Emacs 31.1 or newer, and cape, which package managers install along with it.
 
 #+begin_src emacs-lisp
 (use-package hintsight
   :vc (:url "https://github.com/agzam/hintsight.el" :rev :newest)
   :after completion-preview
-  :config (hintsight-mode))
+  :config
+  (hintsight-mode)
+  (add-hook 'completion-at-point-functions #'hintsight-completion-at-point)
+  (setopt completion-preview-sort-function #'hintsight-sort))
 #+end_src
 
 * Customization
 
-| option                    | what it holds                                         |
-|---------------------------+-------------------------------------------------------|
-| =hintsight-page-size=     | candidates on one page of the bar, 5 at first         |
-| =hintsight-height=        | height of the bar relative to the text, 0.75 at first |
-| =hintsight-number-height= | height of the numbers relative to the candidates, 1.2 |
+| option                       | what it holds                                                 |
+|------------------------------+---------------------------------------------------------------|
+| =hintsight-page-size=        | candidates on one page of the bar, 5 at first                 |
+| =hintsight-height=           | height of the bar relative to the text, 0.75 at first         |
+| =hintsight-number-height=    | height of the numbers relative to the candidates, 1.2         |
+| =hintsight-word-file=        | the list of frequent words, one per line                      |
+| =hintsight-word-fallback=    | the list used until that file exists, =/usr/share/dict/words= |
+| =hintsight-word-source=      | URL of the word counts that =hintsight-fetch-words= reads     |
+| =hintsight-near-point-chars= | how far =hintsight-sort= looks from point, 4000 characters    |
 
 | face                | what it draws                           |
 |---------------------+-----------------------------------------|
@@ -62,13 +82,14 @@ A page of more than five candidates needs keys for the numbers past five in =hin
 - The =*Completions*= buffer lists every candidate, in a window of its own.
 - [[https://github.com/minad/corfu][corfu]] and [[https://github.com/company-mode/company-mode][company]] list candidates in a popup at point; company inserts one with =M-digit=, as hintsight does.
 - [[https://code.bsdgeek.org/adam/corfu-candidate-overlay][corfu-candidate-overlay]] shows corfu's first candidate after point, the way completion-preview does.
+- [[https://github.com/minad/cape][cape]]'s =cape-dabbrev= and =cape-dict= complete from buffer words and from a word file as two sources; =hintsight-completion-at-point= offers both in one list, buffer words nearest first, then the most frequent words.
 
 hintsight keeps completion-preview's one candidate after point and adds the list as a row of text, with no popup or child frame, so it works the same in a terminal.
 
 * Development
 
 #+begin_src sh
-make deps           # buttercup, package-lint
+make deps           # cape, buttercup, package-lint
 make test           # unit tests
 make test-keys      # real keys into emacs -nw under tmux
 make lint           # package-lint
