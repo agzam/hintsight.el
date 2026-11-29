@@ -376,8 +376,8 @@ While a preview shows, the keys of `hintsight-map' are active:
 (defcustom hintsight-llm-backend #'hintsight-llm-ollama
   "Function that asks a language model how the text at point goes on.
 It takes the text before point, the text after point or nil, and a
-callback to call once with the suggestion or nil.  It returns a function
-that cancels the request."
+callback to call once with the answer or nil; the preview shows the
+answer's first word.  It returns a function that cancels the request."
   :type 'function)
 
 (defcustom hintsight-llm-ollama-url "http://localhost:11434"
@@ -402,18 +402,11 @@ The line holds its source, its text, the text that commands took from it
 and those commands.  Nil keeps no log."
   :type '(choice (const :tag "No log" nil) file))
 
-(defvar-keymap hintsight-llm-map
-  :doc "Keymap active while `hintsight-llm-mode' is on and a preview shows."
-  "M-f" #'completion-preview-insert-word)
-
 (defconst hintsight-llm--suffix-size 400
   "Most characters of the text after point that go to the model.")
 
 (defvar hintsight-llm--error nil
   "The error `hintsight-llm--report' showed last, until a request succeeds.")
-
-(defvar-local hintsight-llm--keys nil
-  "The alist that `hintsight-llm-mode' adds to `emulation-mode-map-alists'.")
 
 (defvar-local hintsight-llm--minimum nil
   "(LOCAL . VALUE) of `completion-preview-minimum-symbol-length' before the mode.")
@@ -425,7 +418,7 @@ and those commands.  Nil keeps no log."
   "(TOKEN POS CANCEL) of the request in flight, or nil.")
 
 (defvar-local hintsight-llm--suggestion nil
-  "(POS TEXT MS): the model's TEXT for what follows POS, after MS milliseconds.")
+  "(POS WORD MS): the model's WORD for what follows POS, after MS milliseconds.")
 
 (defvar-local hintsight-llm--shown nil
   "Plist of the suggestion on screen after the last command, for the log.")
@@ -444,11 +437,13 @@ and those commands.  Nil keeps no log."
      ,@(and suffix `(:suffix ,suffix))
      :stream :false
      :keep_alive "30m"
-     :options (:num_predict 16 :temperature 0 :stop ["\n"]))))
+     ;; Enough for a word and the token after it, which shows the word ended.
+     :options (:num_predict 6 :temperature 0 :stop ["\n"]))))
 
 (defun hintsight-llm--ollama-text (process output)
   "Return the answer in OUTPUT of the finished PROCESS, or nil if it failed.
-An answer cut at its length limit loses its last word, likely cut too."
+An answer cut at its length limit loses the letters and digits at its
+end, likely a word cut short."
   (let* ((reply (and (zerop (process-exit-status process))
                      (condition-case nil
                          (json-parse-string output :object-type 'plist
@@ -458,10 +453,8 @@ An answer cut at its length limit loses its last word, likely cut too."
     (if (and (stringp text) (not (plist-get reply :error)))
         (progn
           (setq hintsight-llm--error nil)
-          (if (and (equal (plist-get reply :done_reason) "length")
-                   (string-match "\\`\\(.*[^[:space:]]\\)[[:space:]]+[^[:space:]]+\\'"
-                                 text))
-              (match-string 1 text)
+          (if (equal (plist-get reply :done_reason) "length")
+              (string-trim-right text "[[:alnum:]]+")
             text))
       (hintsight-llm--report (or (plist-get reply :error) (string-trim output)))
       nil)))
@@ -567,19 +560,22 @@ line start of the half of that span before point."
     (completion-preview--show)))
 
 (defun hintsight-llm--receive (buffer token pos spaces asked text)
-  "Keep TEXT, the answer for POS in BUFFER, if TOKEN is the request awaited.
-TEXT counts only when SPACES spaces and then a word start it.  ASKED is
-the time of the request."
+  "Keep the first word of TEXT as the suggestion for POS in BUFFER.
+TEXT counts only when TOKEN is the request awaited and TEXT starts with
+SPACES spaces and then a word.  ASKED is the time of the request."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (when (eq token (car hintsight-llm--request))
         (setq hintsight-llm--request nil)
         (when-let* (((stringp text))
                     ((string-prefix-p (make-string spaces ?\s) text))
-                    (rest (string-trim-right (substring text spaces)))
-                    ((string-match-p "\\`[^[:space:]]" rest)))
+                    (rest (substring text spaces))
+                    ;; The word that `forward-word' would take in this buffer.
+                    (word (and (string-match-p "\\`[^[:space:]]" rest)
+                               (string-match "\\`\\W*\\w+" rest)
+                               (match-string 0 rest))))
           (setq hintsight-llm--suggestion
-                (list pos rest (round (* 1000 (- (float-time) asked)))))
+                (list pos word (round (* 1000 (- (float-time) asked)))))
           (hintsight-llm--show))))))
 
 (defun hintsight-llm--cancel ()
@@ -688,10 +684,8 @@ Nil when it took nothing, or typed the character of its key."
 
 ;;;###autoload
 (define-minor-mode hintsight-llm-mode
-  "Show a language model's guess of the next words at word starts.
-Experimental.  While a preview shows, `hintsight-llm-map' is active:
-
-\\{hintsight-llm-map}"
+  "Show a language model's guess of the next word at word starts.
+Experimental."
   :lighter nil
   (if hintsight-llm-mode
       (progn
@@ -703,9 +697,7 @@ Experimental.  While a preview shows, `hintsight-llm-map' is active:
         (setq-local completion-preview-minimum-symbol-length nil)
         (add-hook 'completion-at-point-functions #'hintsight-llm--capf -90 t)
         (add-hook 'completion-preview-inhibit-functions #'hintsight-llm--inhibit-p nil t)
-        (add-hook 'post-command-hook #'hintsight-llm--post-command 90 t)
-        (setq hintsight-llm--keys `((completion-preview-active-mode . ,hintsight-llm-map)))
-        (add-to-list 'emulation-mode-map-alists 'hintsight-llm--keys))
+        (add-hook 'post-command-hook #'hintsight-llm--post-command 90 t))
     (hintsight-llm--cancel)
     (pcase hintsight-llm--minimum
       (`(t . ,value) (setq-local completion-preview-minimum-symbol-length value))
@@ -715,12 +707,8 @@ Experimental.  While a preview shows, `hintsight-llm-map' is active:
     (remove-hook 'post-command-hook #'hintsight-llm--post-command t)
     (when hintsight-llm--anchor
       (set-marker hintsight-llm--anchor nil))
-    (mapc #'kill-local-variable '(hintsight-llm--minimum hintsight-llm--keys
-                                  hintsight-llm--anchor hintsight-llm--suggestion
-                                  hintsight-llm--shown))
-    (unless (seq-some (lambda (buffer) (buffer-local-value 'hintsight-llm-mode buffer))
-                      (buffer-list))
-      (setq emulation-mode-map-alists (remq 'hintsight-llm--keys emulation-mode-map-alists)))))
+    (mapc #'kill-local-variable '(hintsight-llm--minimum hintsight-llm--anchor
+                                  hintsight-llm--suggestion hintsight-llm--shown))))
 
 (provide 'hintsight)
 ;;; hintsight.el ends here

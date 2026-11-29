@@ -5,5 +5,5 @@
 - =hintsight-mode= draws a page of completion-preview candidates in a bar on the screen row next to point.
 - =M-1= .. =M-5= insert a candidate of the page while a preview shows.
 - The bar takes its colors from the theme: the default background tinted toward the text, the words a shade stronger than the buffer's, the numbers and the current candidate in the color of =completions-common-part=. Colors that a theme or the user sets on the faces win.
-- =hintsight-llm-mode= (experimental) previews a language model's guess of the next words at word starts, from a local ollama by default; =M-f= takes one word of it.
+- =hintsight-llm-mode= (experimental) previews a language model's guess of the next word at word starts, from a local ollama by default.
 - Specs in batch, display tests in =emacs -nw= under tmux, and a pixel check for GUI frames.
