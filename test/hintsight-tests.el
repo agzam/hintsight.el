@@ -15,6 +15,7 @@
 ;; Loading the source expands its macros, which loads their libraries;
 ;; load them first, so the snapshot below holds only what hintsight adds.
 (require 'easy-mmode)
+(require 'map)
 (require 'pcase)
 
 (defun hintsight-tests--advice (symbol)
@@ -115,6 +116,25 @@ FACE is an attribute plist, a face symbol or a list of either."
   (setq hintsight--overlay nil
         hintsight-tests--exits nil))
 
+(defconst hintsight-tests--light '("#655370" "#fbf8ef" "#3a81c3")
+  "Default foreground, background and accent of spacemacs-light.
+Its accent reads at 3.9 against its background, short of 4.5.")
+
+(defconst hintsight-tests--dark '("#d7d5d1" "#222222" "#add8e6")
+  "Default foreground, background and accent of a dark theme.")
+
+(defun hintsight-tests--rgb (color)
+  "Return the RGB of the hex COLOR; a batch frame maps every color to a few."
+  (mapcar (lambda (c) (/ c 65535.0)) (color-values-from-color-spec color)))
+
+(defun hintsight-tests--contrast (a b)
+  "Return the contrast ratio of the hex colors A and B."
+  (hintsight--contrast (hintsight-tests--rgb a) (hintsight-tests--rgb b)))
+
+(defun hintsight-tests--palette (theme)
+  "Return `hintsight--palette' of THEME, hex colors as in `hintsight-tests--light'."
+  (apply #'hintsight--palette (mapcar #'hintsight-tests--rgb theme)))
+
 (describe "loading hintsight.el"
   (it "adds no hook, advice or keymap"
     (expect (seq-difference hintsight-tests--after-load hintsight-tests--before-load)
@@ -182,17 +202,27 @@ FACE is an attribute plist, a face symbol or a list of either."
       (expect (member 0.5 number) :to-be-truthy)
       (expect (member 2.0 number) :to-be-truthy)
       (expect body :to-equal '(0.5))))
-  (it "ends every face list with its own face over default"
+  (it "ends every face list with its own face and colors over default"
     ;; An overlay string takes the face of the buffer text under it; with
     ;; `default' last the bar looks the same over a comment or a heading.
     (let ((str (hintsight--string 1 "pre" '("fix" "amble" "sume" "tend"
-                                           "cision" "view"))))
+                                           "cision" "view")))
+          (bar (car (hintsight--colors))))
       (expect (seq-every-p
                (lambda (i)
-                 (equal (last (get-text-property i 'face str) 2)
-                        '(hintsight-bar default)))
+                 (equal (last (get-text-property i 'face str) 3)
+                        (list 'hintsight-bar bar 'default)))
                (number-sequence 0 (1- (length str))))
               :to-be t)))
+  (it "puts the colors of the current candidate and the numbers after their faces"
+    ;; a face that sets a color wins over the color worked out for it
+    (pcase-let* ((`(,_ ,current ,number) (hintsight--colors))
+                 (str (hintsight--string 1 "pre" '("fix" "amble"))))
+      (expect (cadr (memq 'hintsight-number (get-text-property 0 'face str)))
+              :to-equal number)
+      (expect (cadr (memq 'hintsight-current
+                          (get-text-property (string-match "preamble" str) 'face str)))
+              :to-equal current)))
   (it "drops the faces the preview put on the candidates"
     (let ((str (hintsight--string
                 0 (propertize "pre" 'face 'completion-preview-common)
@@ -210,6 +240,79 @@ FACE is an attribute plist, a face symbol or a list of either."
       (expect str :to-match "prefer")
       (expect str :to-match "← ")
       (expect (string-match-p " →" str) :to-be nil))))
+
+(describe "hintsight--contrast"
+  (it "rates black on white 21 and a color on itself 1"
+    (expect (hintsight-tests--contrast "#000000" "#ffffff") :to-be-close-to 21 2)
+    (expect (hintsight-tests--contrast "#655370" "#655370") :to-be-close-to 1 2)))
+
+(describe "hintsight--palette"
+  (it "tints the default background a little toward the text"
+    (pcase-let* ((`(,fg ,bg ,_) hintsight-tests--light)
+                 (bar (plist-get (car (hintsight-tests--palette hintsight-tests--light))
+                                 :background)))
+      (expect (< 1.05 (hintsight-tests--contrast bar bg) 1.3) :to-be t)
+      (expect (< (hintsight-tests--contrast bar fg) (hintsight-tests--contrast bg fg))
+              :to-be t)))
+  (it "writes the words in a shade that reads better on the bar than the text's"
+    (dolist (theme (list hintsight-tests--light hintsight-tests--dark))
+      (pcase-let* ((`(,fg . ,_) theme)
+                   ((map :foreground :background)
+                    (car (hintsight-tests--palette theme))))
+        (expect (< (hintsight-tests--contrast fg background)
+                   (hintsight-tests--contrast foreground background))
+                :to-be t)))
+    (pcase-let (((map :foreground :background)
+                 (car (hintsight-tests--palette hintsight-tests--light))))
+      (expect (< 7 (hintsight-tests--contrast foreground background)) :to-be t)))
+  (it "shades a pale accent until the numbers read well on the bar"
+    (pcase-let ((`(,bar ,_ ,number) (hintsight-tests--palette hintsight-tests--light)))
+      (expect (plist-get number :foreground) :not :to-equal (nth 2 hintsight-tests--light))
+      (expect (<= 4.5 (hintsight-tests--contrast (plist-get number :foreground)
+                                                 (plist-get bar :background)))
+              :to-be t)))
+  (it "keeps an accent that reads well on the bar as it is"
+    (pcase-let ((`(,_ ,_ ,number) (hintsight-tests--palette hintsight-tests--dark)))
+      (expect (plist-get number :foreground) :to-equal (nth 2 hintsight-tests--dark))))
+  (it "tints the current candidate toward the accent, its words still readable"
+    (dolist (theme (list hintsight-tests--light hintsight-tests--dark))
+      (pcase-let* ((`(,bar ,current ,_) (hintsight-tests--palette theme)))
+        (expect (< 1.1 (hintsight-tests--contrast (plist-get current :background)
+                                                  (plist-get bar :background)))
+                :to-be t)
+        (expect (<= 4.5 (hintsight-tests--contrast (plist-get bar :foreground)
+                                                   (plist-get current :background)))
+                :to-be t)))))
+
+(describe "hintsight--colors"
+  (before-each (setq hintsight--colors nil))
+  (after-each (setq hintsight--colors nil))
+
+  (it "borrows tooltip where the default colors are unknown"
+    ;; a batch frame names them unspecified-fg and unspecified-bg, as some
+    ;; terminals do
+    (expect (hintsight--colors)
+            :to-equal '((:inherit tooltip) (:inverse-video t) (:inherit shadow))))
+  (it "works the colors out of the default face and completions-common-part"
+    (pcase-let ((`(,fg ,bg ,accent) hintsight-tests--light))
+      (spy-on 'face-foreground
+              :and-call-fake (lambda (face &rest _) (if (eq face 'default) fg accent)))
+      (spy-on 'face-background :and-return-value bg)
+      (spy-on 'color-name-to-rgb :and-call-fake #'hintsight-tests--rgb)
+      (expect (hintsight--colors)
+              :to-equal (hintsight-tests--palette hintsight-tests--light))))
+  (it "works them out again only when those colors change"
+    (let ((bg "#fbf8ef"))
+      (spy-on 'face-foreground :and-return-value "#655370")
+      (spy-on 'face-background :and-call-fake (lambda (&rest _) bg))
+      (spy-on 'color-name-to-rgb :and-call-fake #'hintsight-tests--rgb)
+      (spy-on 'hintsight--palette :and-call-through)
+      (hintsight--colors)
+      (hintsight--colors)
+      (expect 'hintsight--palette :to-have-been-called-times 1)
+      (setq bg "#222222")
+      (hintsight--colors)
+      (expect 'hintsight--palette :to-have-been-called-times 2))))
 
 (describe "hintsight--width"
   (it "measures with the face remappings of the buffer the bar shows in"

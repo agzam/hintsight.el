@@ -24,6 +24,7 @@
 
 ;;; Code:
 
+(require 'color)
 (require 'completion-preview)
 
 (defgroup hintsight nil
@@ -45,14 +46,20 @@ the row under the bar taller, so the text below it jumps."
   "Height of the superscript numbers relative to the candidates."
   :type 'number)
 
-(defface hintsight-bar '((t :inherit tooltip))
-  "Face for the candidate bar.")
+(defface hintsight-bar '((t))
+  "Face for the candidate bar.
+Colors it leaves unset come from the default face: the background tinted
+toward the text, and the text a shade stronger than the buffer's.")
 
-(defface hintsight-current '((t :inverse-video t))
-  "Face for the current candidate in the bar.")
+(defface hintsight-current '((t :weight bold))
+  "Face for the current candidate in the bar.
+A background it leaves unset is the default one tinted toward the color
+of `completions-common-part'.")
 
-(defface hintsight-number '((t :foreground "orange"))
-  "Face for the number before each candidate in the bar.")
+(defface hintsight-number '((t))
+  "Face for the number before each candidate in the bar.
+A foreground it leaves unset is the color of `completions-common-part',
+shaded until it reads well on the bar.")
 
 (defvar-keymap hintsight-map
   :doc "Keymap active while `hintsight-mode' is on and a preview shows."
@@ -70,6 +77,9 @@ the row under the bar taller, so the text below it jumps."
 
 (defvar hintsight--anchor nil
   "Cached (KEY X ROWS); see the function `hintsight--anchor'.")
+
+(defvar hintsight--colors nil
+  "Cached (KEY BAR CURRENT NUMBER); see the function `hintsight--colors'.")
 
 (defvar hintsight--timer nil
   "Idle timer that draws the bar, or nil when none is pending.")
@@ -94,28 +104,83 @@ the text that starts at BEG.  PROPS is the plist of its capf."
           (overlay-get ov 'completion-preview-suffixes)
           (overlay-get ov 'completion-preview-props))))
 
+(defun hintsight--mix (from to amount)
+  "Return the RGB color FROM with AMOUNT, 0.0 to 1.0, of the RGB color TO."
+  (seq-mapn (lambda (a b) (+ a (* amount (- b a)))) from to))
+
+(defun hintsight--luminance (rgb)
+  "Return the relative luminance of the RGB color, as WCAG 2 defines it."
+  (seq-reduce #'+ (seq-mapn (lambda (c weight)
+                              (* weight (if (<= c 0.04045)
+                                            (/ c 12.92)
+                                          (expt (/ (+ c 0.055) 1.055) 2.4))))
+                            rgb '(0.2126 0.7152 0.0722))
+              0))
+
+(defun hintsight--contrast (a b)
+  "Return the contrast ratio of the RGB colors A and B, as WCAG 2 defines it."
+  (let ((la (hintsight--luminance a))
+        (lb (hintsight--luminance b)))
+    (/ (+ (max la lb) 0.05) (+ (min la lb) 0.05))))
+
+(defun hintsight--palette (fg bg accent)
+  "Return (BAR CURRENT NUMBER), face plists made of the RGB colors of a theme.
+FG and BG are the colors of the default face, ACCENT the foreground of
+`completions-common-part'."
+  (let* ((bar (hintsight--mix bg fg 0.1))
+         ;; A shade past the buffer's text, which is larger than the bar's.
+         (ink (hintsight--mix fg (if (color-dark-p bg) '(1.0 1.0 1.0) '(0.0 0.0 0.0)) 0.4))
+         ;; 4.5 is the contrast that WCAG asks of body text.
+         (number (seq-find (lambda (rgb) (<= 4.5 (hintsight--contrast rgb bar)))
+                           (mapcar (lambda (step) (hintsight--mix accent ink (/ step 10.0)))
+                                   (number-sequence 0 10))
+                           ink))
+         (hex (lambda (rgb) (apply #'color-rgb-to-hex (append rgb '(2))))))
+    (list (list :background (funcall hex bar) :foreground (funcall hex ink))
+          (list :background (funcall hex (hintsight--mix bg accent 0.3)))
+          (list :foreground (funcall hex number)))))
+
+(defun hintsight--colors ()
+  "Return (BAR CURRENT NUMBER), face plists of the colors the faces leave unset.
+They follow the default face and `completions-common-part'.  Where the
+default colors are unknown, as on some terminals, they borrow `tooltip'."
+  (let ((names (list (face-foreground 'default nil t)
+                     (face-background 'default nil t)
+                     (face-foreground 'completions-common-part nil 'default))))
+    (unless (equal names (car hintsight--colors))
+      (setq hintsight--colors
+            (cons names
+                  (if-let* ((rgbs (mapcar #'color-name-to-rgb names))
+                            ((not (memq nil rgbs))))
+                      (apply #'hintsight--palette rgbs)
+                    '((:inherit tooltip) (:inverse-video t) (:inherit shadow))))))
+    (cdr hintsight--colors)))
+
 (defun hintsight--string (index common suffixes)
   "Return the bar for the INDEXth of SUFFIXES and the rest of its page.
 Each candidate is COMMON and a suffix, after its 1-based number on the
 page; the candidate at INDEX is highlighted."
-  (let* ((start (* (/ index hintsight-page-size) hintsight-page-size))
-         (end (min (length suffixes) (+ start hintsight-page-size)))
-         (cands (seq-map-indexed
-                 (lambda (suffix i)
-                   (let ((cand (substring-no-properties (concat common suffix))))
-                     (concat (propertize (hintsight--superscript (1+ i))
-                                         'face `((:height ,hintsight-number-height)
-                                                 hintsight-number))
-                             (if (= index (+ start i))
-                                 (propertize cand 'face 'hintsight-current)
-                               cand))))
-                 (seq-subseq suffixes start end)))
-         (str (concat (and (< 0 start) "← ")
-                      (mapconcat #'identity cands "  ")
-                      (and (< end (length suffixes)) " →"))))
+  (pcase-let* ((`(,bar ,current ,number) (hintsight--colors))
+               (start (* (/ index hintsight-page-size) hintsight-page-size))
+               (end (min (length suffixes) (+ start hintsight-page-size)))
+               (cands (seq-map-indexed
+                       (lambda (suffix i)
+                         (let ((cand (substring-no-properties (concat common suffix))))
+                           (concat (propertize (hintsight--superscript (1+ i))
+                                               'face `((:height ,hintsight-number-height)
+                                                       hintsight-number ,number))
+                                   (if (= index (+ start i))
+                                       (propertize cand 'face `(hintsight-current ,current))
+                                     cand))))
+                       (seq-subseq suffixes start end)))
+               (str (concat (and (< 0 start) "← ")
+                            (mapconcat #'identity cands "  ")
+                            (and (< end (length suffixes)) " →"))))
     (add-face-text-property 0 (length str) `(:height ,hintsight-height) nil str)
-    ;; `default' last: an overlay string takes the face of the text under it.
+    ;; Each face goes before the colors that fill what it leaves unset, and
+    ;; `default' goes last: an overlay string takes the face of the text under it.
     (add-face-text-property 0 (length str) 'hintsight-bar t str)
+    (add-face-text-property 0 (length str) bar t str)
     (add-face-text-property 0 (length str) 'default t str)
     str))
 
