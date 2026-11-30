@@ -4,10 +4,9 @@
 
 The built-in completion preview shows one candidate at a time, after point. hintsight lists a page of them in a bar on the screen row next to point, numbered, with the shown one highlighted. Typed =bar=, the preview shows =rel=:
 
-#+begin_example
-word barrel
-     ¹barrel  ²baroque  ³barnacle  ⁴barometer  ⁵barracuda →
-#+end_example
+[[https://www.youtube.com/watch?v=orfty6HfKHY&t][Demo]]
+
+[[file:test/screenshot.png]]
 
 The bar covers the text of that row while the preview shows and gives it back after, so no line moves or rewraps. On the last row of the window the bar goes to the row above. Emacs draws it once it is idle, so a key shows on screen before its bar is worked out.
 
