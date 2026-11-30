@@ -13,6 +13,8 @@ The bar covers the text of that row while the preview shows and gives it back af
 
 hintsight also gives the preview better candidates. Its completion function offers the words of your buffers, the nearest to point first, then frequent English words, the most frequent first. Its sort puts the candidates of any other completion function that occur near point first.
 
+The experimental =hintsight-llm-mode= asks a language model, run by ollama on your machine, to guess each word as you start it.
+
 * Usage
 
 #+begin_src emacs-lisp
@@ -43,9 +45,29 @@ The bar marks the current candidate, so completion-preview's own message after c
 
 =M-x hintsight-fetch-words= writes the list from Peter Norvig's counts of the most frequent words on the web, keeping the words that aspell accepts when it is installed. Emacs reads the list once it is idle, the first time it is needed, so no key waits for it; until then only buffer words show.
 
+** Next word from a language model
+
+=hintsight-llm-mode= is experimental. Each time you start a word, it asks a language model to guess the word, and the preview shows the guess. =TAB= inserts it, as with any preview, and it stays while what you type matches it. Once the word has as many letters as =completion-preview-minimum-symbol-length= asks for, 3 at first, the other completion functions take over.
+
+The model runs in [[https://ollama.com][ollama]], on your machine. Install ollama, make sure its server runs (=ollama serve= starts it by hand), and pull the default model, about 1 GB:
+
+#+begin_src sh
+ollama pull qwen2.5-coder:1.5b-base
+#+end_src
+
+Then turn the mode on where you want it, here in every text buffer:
+
+#+begin_src emacs-lisp
+(add-hook 'text-mode-hook #'hintsight-llm-mode)
+#+end_src
+
+The mode sends the text around point to =hintsight-llm-ollama-url=, the ollama on your machine at first. When ollama does not run or lacks the model, the echo area shows the error, and the preview works as it does without the mode.
+
+Another model goes in =hintsight-llm-ollama-model=. A base model fits best: it continues the text instead of answering it. A model trained for fill-in-the-middle also reads the text after point. To ask something other than ollama, set =hintsight-llm-backend= to a function, as its docstring describes.
+
 * Installation
 
-It needs Emacs 31.1 or newer, and cape, which package managers install along with it.
+It needs Emacs 31.1 or newer, and cape, which package managers install along with it. The experimental =hintsight-llm-mode= also needs curl and ollama.
 
 #+begin_src emacs-lisp
 (use-package hintsight
@@ -68,6 +90,11 @@ It needs Emacs 31.1 or newer, and cape, which package managers install along wit
 | =hintsight-word-fallback=    | the list used until that file exists, =/usr/share/dict/words= |
 | =hintsight-word-source=      | URL of the word counts that =hintsight-fetch-words= reads     |
 | =hintsight-near-point-chars= | how far =hintsight-sort= looks from point, 4000 characters    |
+| =hintsight-llm-ollama-model= | the model ollama runs, =qwen2.5-coder:1.5b-base= at first     |
+| =hintsight-llm-ollama-url=   | the ollama server, =http://localhost:11434= at first          |
+| =hintsight-llm-backend=      | function that asks the model, =hintsight-llm-ollama= at first |
+| =hintsight-llm-prefix-size=  | most characters before point that go to the model, 2000       |
+| =hintsight-llm-log-file=     | file that logs each suggestion and what you took from it      |
 
 | face                | what it draws                           |
 |---------------------+-----------------------------------------|
