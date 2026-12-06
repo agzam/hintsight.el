@@ -614,7 +614,7 @@ Its accent reads at 3.9 against its background, short of 4.5.")
   (before-each (hintsight-tests--reset))
   (after-each (hintsight-tests--reset))
 
-  (it "adds its two hooks and its keys, and takes all of them back"
+  (it "adds its two hooks, its keys and its advice, and takes all of them back"
     (let ((before (hintsight-tests--state)))
       (hintsight-mode)
       (expect (memq #'hintsight--refresh (default-value 'completion-preview-active-mode-hook))
@@ -622,6 +622,8 @@ Its accent reads at 3.9 against its background, short of 4.5.")
       (expect (memq #'hintsight--refresh (default-value 'post-command-hook))
               :to-be-truthy)
       (expect (memq 'hintsight--keys emulation-mode-map-alists) :to-be-truthy)
+      (expect (advice-member-p #'hintsight--insert-a 'completion-preview-insert)
+              :to-be-truthy)
       (hintsight-mode -1)
       (let ((after (hintsight-tests--state)))
         (expect (seq-difference after before) :to-equal nil)
@@ -692,6 +694,98 @@ Its accent reads at 3.9 against its background, short of 4.5.")
         (expect (overlay-buffer hintsight--overlay) :to-be nil)
         (expect hintsight--timer :to-be nil)
         (expect (memq pending timer-idle-list) :to-be nil)))))
+
+(defmacro hintsight-tests--with-undo (&rest body)
+  "Run BODY with `hintsight-mode' on, in a shown buffer that keeps undo.
+The fixture completion completes there; see `hintsight-tests--with-completion'."
+  (declare (indent 0))
+  `(hintsight-tests--with-completion
+     (buffer-enable-undo)
+     (hintsight-mode)
+     ,@body))
+
+(defun hintsight-tests--exit-insert-capf ()
+  "Complete like `hintsight-tests--capf', with an exit function that adds ()."
+  (when-let* ((bounds (bounds-of-thing-at-point 'symbol)))
+    (list (car bounds) (cdr bounds) hintsight-tests--words
+          :exit-function (lambda (&rest _) (insert "()")))))
+
+(describe "hintsight-undo-insert"
+  (before-each (hintsight-tests--reset))
+  (after-each (hintsight-tests--reset))
+
+  (it "takes back the candidate TAB inserted on the next DEL, and shows its preview again"
+    ;; the same overlay, not a preview worked out anew for the shorter text
+    (hintsight-tests--with-undo
+      (let* ((shown nil)
+             (note (lambda ()
+                     (when (eq this-command 'self-insert-command)
+                       (setq shown completion-preview--overlay)))))
+        ;; after the preview's own post-command function, which makes the overlay
+        (add-hook 'post-command-hook note 90 t)
+        (execute-kbd-macro (kbd "p r e TAB DEL"))
+        (expect (buffer-string) :to-equal "pre\nnext row")
+        (expect (point) :to-equal 4)
+        (expect completion-preview--overlay :to-be shown)
+        (expect (take 4 (hintsight--preview))
+                :to-equal '(1 0 "pre" ("p" "ss" "fix" "sume" "amble" "cision" "vention")))
+        (expect (hintsight-tests--after-string) :to-equal "p"))))
+  (it "brings the preview back with the candidate M-3 inserted current"
+    (hintsight-tests--with-undo
+      (execute-kbd-macro (kbd "p r e M-3 DEL"))
+      (expect (buffer-string) :to-equal "pre\nnext row")
+      (expect (nth 1 (hintsight--preview)) :to-equal 2)
+      (expect (hintsight-tests--after-string) :to-equal "fix")))
+  (it "inserts the same candidate again on TAB, and takes it back again on DEL"
+    (hintsight-tests--with-undo
+      (execute-kbd-macro (kbd "p r e M-2 DEL TAB"))
+      (expect (buffer-string) :to-equal "press\nnext row"))
+    (hintsight-tests--with-undo
+      (execute-kbd-macro (kbd "p r e M-2 DEL TAB DEL"))
+      (expect (buffer-string) :to-equal "pre\nnext row")
+      (expect (hintsight-tests--after-string) :to-equal "ss")))
+  (it "deletes one character as usual after any other key"
+    (hintsight-tests--with-undo
+      (execute-kbd-macro (kbd "p r e TAB SPC DEL"))
+      (expect (buffer-string) :to-equal "prep\nnext row")
+      (expect (hintsight--preview) :to-be nil)))
+  (it "takes back what the capf's exit function changed too"
+    (hintsight-tests--with-undo
+      (setq-local completion-at-point-functions (list #'hintsight-tests--exit-insert-capf))
+      (execute-kbd-macro (kbd "p r e TAB"))
+      (expect (buffer-string) :to-equal "prep()\nnext row"))
+    (hintsight-tests--with-undo
+      (setq-local completion-at-point-functions (list #'hintsight-tests--exit-insert-capf))
+      (execute-kbd-macro (kbd "p r e TAB DEL"))
+      (expect (buffer-string) :to-equal "pre\nnext row")
+      (expect (hintsight-tests--after-string) :to-equal "p")))
+  (it "leaves nothing of the insertion in the undo list"
+    (hintsight-tests--with-undo
+      (let* ((typed nil)
+             (note (lambda ()
+                     (when (eq this-command 'self-insert-command)
+                       (setq typed (copy-tree buffer-undo-list))))))
+        (add-hook 'post-command-hook note nil t)
+        (execute-kbd-macro (kbd "p r e TAB DEL"))
+        (expect (remq nil buffer-undo-list) :to-equal (remq nil typed)))))
+  (it "deletes as DEL does once the buffer changed after the insertion"
+    (hintsight-tests--with-undo
+      (add-hook 'post-command-hook
+                (lambda ()
+                  (when (eq this-command 'hintsight-insert)
+                    (save-excursion (goto-char (point-max)) (insert "!"))))
+                nil t)
+      (execute-kbd-macro (kbd "p r e M-3 DEL"))
+      (expect (buffer-string) :to-equal "prefi\nnext row!")))
+  (it "takes nothing back once the mode is off"
+    (hintsight-tests--with-undo
+      (hintsight-mode -1)
+      (setq-local completion-at-point-functions (list #'hintsight-tests--exit-insert-capf))
+      (execute-kbd-macro (kbd "p r e TAB DEL"))
+      (expect (buffer-string) :to-equal "prep(\nnext row")))
+  (it "says so when there is nothing to take back"
+    (hintsight-tests--with-undo
+      (expect (call-interactively #'hintsight-undo-insert) :to-throw 'user-error))))
 
 ;;; Candidates: words near point, then frequent words
 
@@ -1161,6 +1255,42 @@ The fixture capf completes there, and the stub backend answers."
                                            :commands (completion-preview-insert))
                                   (:source nil :text "prep" :taken nil :commands nil)))
               (expect (natnump (plist-get (car lines) :ms)) :to-be t)))
+        (delete-file log))))
+  (it "brings back the model's word on DEL after TAB, and typing on keeps it"
+    (hintsight-tests--with-llm "The quick fox"
+      (buffer-enable-undo)
+      (hintsight-mode)
+      (unwind-protect
+          (progn
+            (setq hintsight-tests--answer '(" jumps over"))
+            (execute-kbd-macro (kbd "SPC TAB DEL j"))
+            (expect (buffer-string) :to-equal "The quick fox j")
+            (expect (hintsight-tests--after-string) :to-equal "umps")
+            (expect (length hintsight-tests--asked) :to-equal 1))
+        (hintsight-mode -1))))
+  (it "logs a take that DEL takes back once more, marked :undone"
+    (let ((log (make-temp-file "hintsight-log")))
+      (unwind-protect
+          (progn
+            (hintsight-tests--with-llm "The quick fox"
+              (buffer-enable-undo)
+              (hintsight-mode)
+              (unwind-protect
+                  (progn
+                    (setq hintsight-llm-log-file log
+                          hintsight-tests--answer '(" jumps over"))
+                    (execute-kbd-macro (kbd "SPC TAB DEL")))
+                (hintsight-mode -1)))
+            (let ((lines (with-temp-buffer
+                           (insert-file-contents log)
+                           (mapcar #'read (split-string (buffer-string) "\n" t)))))
+              (expect (mapcar (lambda (line) (seq-take (cddr line) 8)) lines)
+                      :to-equal '((:source hintsight-llm :text "jumps" :taken "jumps"
+                                           :commands (completion-preview-insert))
+                                  (:source hintsight-llm :text "jumps" :taken "jumps"
+                                           :commands (hintsight-undo-insert))))
+              (expect (mapcar (lambda (line) (plist-get line :undone)) lines)
+                      :to-equal '(nil t))))
         (delete-file log))))
   (it "takes back its minimum and hooks when turned off"
     (hintsight-tests--with-shown-buffer

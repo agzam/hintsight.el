@@ -71,6 +71,11 @@ shaded until it reads well on the bar.")
   "M-4" #'hintsight-insert
   "M-5" #'hintsight-insert)
 
+(defvar-keymap hintsight-undo-map
+  :doc "Keymap active for one key after the preview inserts a candidate."
+  "DEL" #'hintsight-undo-insert
+  "<backspace>" #'hintsight-undo-insert)
+
 (defconst hintsight--superscripts ["⁰" "¹" "²" "³" "⁴" "⁵" "⁶" "⁷" "⁸" "⁹"]
   "Superscript glyphs for the digits 0-9.")
 
@@ -89,6 +94,10 @@ shaded until it reads well on the bar.")
 (defvar hintsight--keys nil
   "The alist that `hintsight-mode' adds to `emulation-mode-map-alists'.")
 
+(defvar hintsight--inserted nil
+  "(BUFFER POINT TICK OVERLAY GROUP SUGGESTION) of the last insertion.
+See `hintsight--insert-a'.")
+
 (defun hintsight--superscript (n)
   "Return the natural number N written in superscript digits."
   (mapconcat (lambda (c) (aref hintsight--superscripts (- c ?0)))
@@ -98,7 +107,7 @@ shaded until it reads well on the bar.")
   "Return (BEG INDEX COMMON SUFFIXES PROPS) of the preview here, or nil.
 The candidate shown is COMMON and the INDEXth of SUFFIXES; it completes
 the text that starts at BEG.  PROPS is the plist of its capf."
-  ;; The only reader of the private state of completion-preview.
+  ;; Reads private state of completion-preview; `hintsight-undo-insert' writes it.
   (when-let* ((ov (and completion-preview-active-mode completion-preview--overlay)))
     (list (overlay-get ov 'completion-preview-beg)
           (overlay-get ov 'completion-preview-index)
@@ -352,9 +361,9 @@ the prefix argument."
 ;;;###autoload
 (define-minor-mode hintsight-mode
   "Show the candidates of the completion preview in a bar next to point.
-While a preview shows, the keys of `hintsight-map' are active:
-
-\\{hintsight-map}"
+While a preview shows, the keys of `hintsight-map' insert from the bar.
+For one key after the preview inserts a candidate, the keys of
+`hintsight-undo-map' take it back."
   :global t
   (if hintsight-mode
       (progn
@@ -364,14 +373,17 @@ While a preview shows, the keys of `hintsight-map' are active:
         (add-hook 'post-command-hook #'hintsight--refresh)
         ;; Ahead of every minor mode map, the preview's own included.
         (setq hintsight--keys `((completion-preview-active-mode . ,hintsight-map)))
-        (add-to-list 'emulation-mode-map-alists 'hintsight--keys))
+        (add-to-list 'emulation-mode-map-alists 'hintsight--keys)
+        (advice-add 'completion-preview-insert :around #'hintsight--insert-a))
     (remove-hook 'completion-preview-active-mode-hook #'hintsight--refresh)
     (remove-hook 'post-command-hook #'hintsight--refresh)
     (setq emulation-mode-map-alists (remq 'hintsight--keys emulation-mode-map-alists))
+    (advice-remove 'completion-preview-insert #'hintsight--insert-a)
     (when hintsight--timer (cancel-timer hintsight--timer))
     (when hintsight--overlay (delete-overlay hintsight--overlay))
     (setq hintsight--timer nil
-          hintsight--anchor nil)))
+          hintsight--anchor nil
+          hintsight--inserted nil)))
 
 ;;; Candidates: words near point, then frequent words
 
@@ -595,7 +607,8 @@ cache serves the start it shares with the request before."
 (defcustom hintsight-llm-log-file nil
   "File that gets a line for each suggestion the preview stops showing.
 The line holds its source, its text, the text that commands took from it
-and those commands.  Nil keeps no log."
+and those commands; `hintsight-undo-insert' adds one with :undone t for
+a take it takes back.  Nil keeps no log."
   :type '(choice (const :tag "No log" nil) file))
 
 (defconst hintsight-llm--suffix-size 400
@@ -831,12 +844,13 @@ Nil when it took nothing, or typed the character of its key."
   "Append a line about SHOWN, a suggestion gone from the screen, to the log."
   (with-demoted-errors "hintsight-llm: %S"
     (write-region (concat (prin1-to-string
-                           (list :time (format-time-string "%FT%T%z")
-                                 :source (plist-get shown :source)
-                                 :text (plist-get shown :text)
-                                 :taken (plist-get shown :taken)
-                                 :commands (plist-get shown :commands)
-                                 :ms (plist-get shown :ms)))
+                           (append (list :time (format-time-string "%FT%T%z")
+                                         :source (plist-get shown :source)
+                                         :text (plist-get shown :text)
+                                         :taken (plist-get shown :taken)
+                                         :commands (plist-get shown :commands)
+                                         :ms (plist-get shown :ms))
+                                   (and (plist-get shown :undone) '(:undone t))))
                           "\n")
                   nil hintsight-llm-log-file 'append 'silent)))
 
@@ -905,6 +919,61 @@ Experimental."
       (set-marker hintsight-llm--anchor nil))
     (mapc #'kill-local-variable '(hintsight-llm--minimum hintsight-llm--anchor
                                   hintsight-llm--suggestion hintsight-llm--shown))))
+
+;;; Taking an insertion back
+
+(defun hintsight--insert-a (insert)
+  "Call INSERT, `completion-preview-insert', so the next key can take it back.
+A change group covers what the insertion and the capf's exit function
+change, and the preview's overlay is kept, so both can come back."
+  (let ((overlay completion-preview--overlay)
+        (suggestion hintsight-llm--suggestion)
+        (group (and (listp buffer-undo-list) (prepare-change-group))))
+    (when group
+      (activate-change-group group))
+    (funcall insert)
+    (when (and group overlay (not completion-preview-active-mode))
+      (setq hintsight--inserted (list (current-buffer) (point) (buffer-chars-modified-tick)
+                                      overlay group suggestion))
+      (set-transient-map hintsight-undo-map))))
+
+(defun hintsight--key-command ()
+  "Return what the keys of this command run without `hintsight-undo-map', or nil."
+  (let ((keys (this-command-keys-vector)))
+    (when (eq (lookup-key hintsight-undo-map keys) #'hintsight-undo-insert)
+      ;; <backspace> has no binding of its own: it reaches DEL by translation.
+      (seq-find (lambda (command) (and command (not (eq command #'hintsight-undo-insert))))
+                (list (key-binding keys t) (key-binding (kbd "DEL") t))))))
+
+(defun hintsight-undo-insert ()
+  "Take back the preview's last insertion and show the preview again.
+Once point moved or the buffer changed, run what the key runs without
+`hintsight-undo-map'."
+  (interactive)
+  (pcase hintsight--inserted
+    ((and `(,buffer ,pos ,tick ,overlay ,group ,suggestion)
+          (guard (and (eq buffer (current-buffer))
+                      (eql pos (point))
+                      (eql tick (buffer-chars-modified-tick)))))
+     (let ((end (overlay-get overlay 'completion-preview-end))
+           (taken (substring-no-properties (overlay-get overlay 'after-string))))
+       (setq hintsight--inserted nil)
+       (cancel-change-group group)
+       (move-overlay overlay end end)
+       (setq completion-preview--overlay overlay
+             hintsight-llm--suggestion suggestion)
+       (completion-preview-active-mode)
+       ;; The preview's post-command function would hide it after this command.
+       (completion-preview--inhibit-update)
+       (when (and hintsight-llm-log-file hintsight-llm-mode)
+         (hintsight-llm--log (append (list :taken taken :commands (list this-command) :undone t)
+                                     (hintsight-llm--on-screen))))))
+    (_
+     (if-let* ((command (hintsight--key-command)))
+         (progn
+           (setq this-command command)
+           (call-interactively command))
+       (user-error "No insertion to take back")))))
 
 (provide 'hintsight)
 ;;; hintsight.el ends here

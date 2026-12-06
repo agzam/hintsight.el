@@ -281,6 +281,30 @@ Signal an error when no answer comes within SECONDS, 30 by default."
                (cons (and shown (not after) (equal line "word barnacle"))
                      (list :shown shown :after after :line line))))))
 
+   (cons "DEL right after M-3 takes the candidate back, and the bar marks it current"
+         (lambda ()
+           (hintsight-keys--reset hintsight-keys--below "word ")
+           (hintsight-keys--type "bar" 'M-3 'BSpace)
+           (let ((facts (hintsight-keys--facts))
+                 (line (hintsight-keys--eval
+                        '(save-excursion
+                           (goto-char (point-min))
+                           (buffer-substring-no-properties (point) (pos-eol))))))
+             (cons (and (equal line "word bar")
+                        (hintsight-keys--placed facts 1 (length hintsight-keys--page))
+                        (equal (plist-get facts :current) "barnacle"))
+                   (list :line line :facts facts)))))
+
+   (cons "DEL after M-3 and a space deletes the space and nothing more"
+         (lambda ()
+           (hintsight-keys--reset hintsight-keys--below "word ")
+           (hintsight-keys--type "bar" 'M-3 'Space 'BSpace)
+           (let ((line (hintsight-keys--eval
+                        '(save-excursion
+                           (goto-char (point-min))
+                           (buffer-substring-no-properties (point) (pos-eol))))))
+             (cons (equal line "word barnacle") (list :line line)))))
+
    (cons "a space ends the word and the bar goes"
          (lambda () (hintsight-keys--gone '(Space))))
 
