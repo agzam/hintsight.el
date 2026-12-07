@@ -59,6 +59,7 @@
   "Show TEXT alone in the frame with point after AFTER and SETTINGS set.
 SETTINGS is a list of (VARIABLE VALUE), each local to the fixture buffer."
   (hintsight-mode -1)
+  (hintsight-echo-area-mode -1)
   (delete-other-windows)
   (when-let* ((old (get-buffer "fixture")))
     (kill-buffer old))

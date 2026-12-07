@@ -4,6 +4,7 @@
 - Needs Emacs 31.1 or newer.
 - =hintsight-mode= draws a page of completion-preview candidates in a bar on the screen row next to point.
 - =M-1= .. =M-5= insert a candidate of the page while a preview shows.
+- =M-o= moves the bar to the echo area and back while a preview shows, and later previews keep the place. =hintsight-echo-area-mode= is that switch: turn it on in the init file, or customize it, to start with the bar in the echo area.
 - =DEL= right after the preview inserts a candidate takes the insertion back, along with what the capf's exit function changed, and shows the same preview again with that candidate current. The key lives in =hintsight-undo-map=, active for one key; =DEL= after any other key deletes as usual. With =hintsight-llm-log-file= set, the log gets a line with =:undone t= for each take taken back.
 - The bar takes its colors from the theme: the default background tinted toward the text, the words a shade stronger than the buffer's, the numbers and the current candidate in the color of =completions-common-part=. Colors that a theme or the user sets on the faces win.
 - =hintsight-llm-mode= (experimental) previews a language model's guess of the next word at word starts, from a local ollama by default.

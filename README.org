@@ -33,6 +33,8 @@ To keep =M-1= .. =M-5= as prefix arguments:
 
 The bar marks the current candidate, so completion-preview's own message after cycling only repeats it: =(setopt completion-preview-message-format nil)= turns that off.
 
+=M-o= at the completion time, moves the bar to the echo area and keeps it there, and vice-versa. The point is - the bar can be distracting. At the same time, pushing it into the echo area might have the opposite effect - now user has to constantly switch the gaze to the bottom corner of the screen. To start with the bar in the echo area, enable =hintsight-echo-area-mode=.
+
 ** Candidates
 
 #+begin_src emacs-lisp

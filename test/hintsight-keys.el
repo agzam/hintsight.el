@@ -127,6 +127,14 @@ Signal an error when no answer comes within SECONDS, 30 by default."
   "Non-nil while the bar sits in a buffer."
   (hintsight-keys--eval '(and hintsight--overlay (overlay-buffer hintsight--overlay) t)))
 
+(defun hintsight-keys--echo-area ()
+  "Return the bottom row of the terminal, where the echo area is."
+  (thread-last (hintsight-keys--tmux "capture-pane" "-p" "-t" "=hk:")
+               (string-lines)
+               (last)
+               (car)
+               (string-trim)))
+
 (defun hintsight-keys--placed (facts side covers)
   "Non-nil if FACTS put the whole first page SIDE rows off, covering COVERS."
   (and (equal (plist-get facts :side) side)
@@ -324,6 +332,31 @@ Signal an error when no answer comes within SECONDS, 30 by default."
                      (preview (hintsight-keys--eval '(and (hintsight--preview) t))))
                  (cons (and shown (not off) (not typed) preview)
                        (list :shown shown :off off :typed typed :preview preview)))))))
+
+   (cons "M-o moves the bar into the echo area, and the preview stays"
+         (lambda ()
+           (hintsight-keys--reset hintsight-keys--below "word ")
+           (hintsight-keys--type "bar" 'M-o)
+           (let ((echo (hintsight-keys--echo-area))
+                 (bar (hintsight-keys--bar-p))
+                 (after (hintsight-keys--eval '(hintsight-keys-after-string))))
+             (cons (and (equal echo hintsight-keys--page) (not bar) (equal after "rel"))
+                   (list :echo echo :bar bar :after after)))))
+
+   (cons "the next word keeps the bar in the echo area, and M-o brings it back"
+         (lambda ()
+           (hintsight-keys--reset hintsight-keys--below "word ")
+           (hintsight-keys--type "bar" 'M-o 'Space "bar")
+           (let ((echo (hintsight-keys--echo-area))
+                 (bar (hintsight-keys--bar-p)))
+             (hintsight-keys--type 'M-o)
+             (let ((facts (hintsight-keys--facts))
+                   (back (hintsight-keys--echo-area)))
+               (cons (and (equal echo hintsight-keys--page)
+                          (not bar)
+                          (hintsight-keys--placed facts 1 (length hintsight-keys--page))
+                          (not (equal back hintsight-keys--page)))
+                     (list :echo echo :bar bar :facts facts :back back))))))
 
    (cons "with an idle delay the bar follows the delayed preview"
          (lambda ()

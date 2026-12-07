@@ -113,9 +113,11 @@ FACE is an attribute plist, a face symbol or a list of either."
     (seq-keep (lambda (f) (and (consp f) (plist-get f :height))) faces)))
 
 (defun hintsight-tests--reset ()
-  "Turn the mode off, forget the bar and the exits of the fixture."
+  "Turn the modes off, forget the bar and the exits of the fixture."
   (hintsight-mode -1)
+  (hintsight-echo-area-mode -1)
   (setq hintsight--overlay nil
+        hintsight--echoed nil
         hintsight-tests--exits nil))
 
 (defconst hintsight-tests--light '("#655370" "#fbf8ef" "#3a81c3")
@@ -147,6 +149,7 @@ Its accent reads at 3.9 against its background, short of 4.5.")
     (hintsight-tests--with-preview "pre"
       (expect completion-preview-active-mode :to-be t)
       (expect (where-is-internal #'hintsight-insert) :to-equal nil)
+      (expect (where-is-internal #'hintsight-echo-area-mode) :to-equal nil)
       (expect (where-is-internal #'hintsight-mode) :to-equal nil))))
 
 (describe "hintsight--superscript"
@@ -628,16 +631,19 @@ Its accent reads at 3.9 against its background, short of 4.5.")
       (let ((after (hintsight-tests--state)))
         (expect (seq-difference after before) :to-equal nil)
         (expect (seq-difference before after) :to-equal nil))))
-  (it "binds M-1 to M-5 while a preview shows, and no key without one"
+  (it "binds M-1 to M-5 and M-o while a preview shows, and no key without one"
     (hintsight-mode)
     (with-temp-buffer
-      (expect (key-binding (kbd "M-2")) :not :to-be #'hintsight-insert))
+      (expect (key-binding (kbd "M-2")) :not :to-be #'hintsight-insert)
+      (expect (key-binding (kbd "M-o")) :not :to-be #'hintsight-echo-area-mode))
     (hintsight-tests--with-preview "pre"
       (expect (mapcar (lambda (n) (key-binding (kbd (format "M-%d" n))))
                       '(1 2 3 4 5))
               :to-equal (make-list 5 #'hintsight-insert))
+      (expect (key-binding (kbd "M-o")) :to-be #'hintsight-echo-area-mode)
       (hintsight-mode -1)
-      (expect (key-binding (kbd "M-2")) :not :to-be #'hintsight-insert)))
+      (expect (key-binding (kbd "M-2")) :not :to-be #'hintsight-insert)
+      (expect (key-binding (kbd "M-o")) :not :to-be #'hintsight-echo-area-mode)))
   (it "takes its keys ahead of the maps of minor modes"
     (hintsight-mode)
     (hintsight-tests--with-preview "pre"
@@ -694,6 +700,142 @@ Its accent reads at 3.9 against its background, short of 4.5.")
         (expect (overlay-buffer hintsight--overlay) :to-be nil)
         (expect hintsight--timer :to-be nil)
         (expect (memq pending timer-idle-list) :to-be nil)))))
+
+(defvar hintsight-tests--echo nil
+  "What the fake echo area shows; see `hintsight-tests--fake-echo-area'.")
+
+(defvar hintsight-tests--echo-bindings nil
+  "`message-log-max' and `message-truncate-lines' at the last message.")
+
+(defconst hintsight-tests--page "¹prep  ²press  ³prefix  ⁴presume  ⁵preamble →"
+  "The first page of the bar for the fixture's words.")
+
+(defun hintsight-tests--fake-echo-area ()
+  "Make `message' and `current-message' use `hintsight-tests--echo'.
+A batch Emacs has no echo area: it prints messages to stderr."
+  (setq hintsight-tests--echo nil
+        hintsight-tests--echo-bindings nil)
+  (spy-on 'message :and-call-fake
+          (lambda (string &rest args)
+            (setq hintsight-tests--echo (and string (apply #'format string args))
+                  hintsight-tests--echo-bindings (list message-log-max
+                                                       message-truncate-lines))))
+  (spy-on 'current-message :and-call-fake (lambda () hintsight-tests--echo)))
+
+(defun hintsight-tests--toggle ()
+  "Run `hintsight-echo-area-mode' as its key does, `post-command-hook' included."
+  (let ((this-command 'hintsight-echo-area-mode))
+    (call-interactively #'hintsight-echo-area-mode)
+    (run-hooks 'post-command-hook)))
+
+(describe "hintsight-echo-area-mode"
+  (before-each
+    (hintsight-tests--reset)
+    (hintsight-tests--fake-echo-area))
+  (after-each (hintsight-tests--reset))
+
+  (it "shows the bar in the echo area at once, and none next to point"
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (expect hintsight-tests--echo :to-equal hintsight-tests--page)
+      (expect hintsight--timer :to-be nil)
+      (expect hintsight--overlay :to-be nil)))
+  (it "keeps the bar out of *Messages*, and on one line"
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (expect hintsight-tests--echo-bindings :to-equal '(nil t))))
+  (it "shows the bar once per command, though two hooks ask for it"
+    ;; each `message' redraws the echo area at once, about half a millisecond
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (expect 'message :to-have-been-called-times 1)))
+  (it "moves the highlight as the preview cycles"
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (hintsight-tests--command #'completion-preview-next-candidate 1)
+      (expect (memq 'hintsight-current
+                    (ensure-list (get-text-property (string-match "press" hintsight-tests--echo)
+                                                    'face hintsight-tests--echo)))
+              :to-be-truthy)))
+  (it "takes the bar off the echo area once the preview hides"
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (completion-preview-active-mode -1)
+      (expect hintsight-tests--echo :to-be nil)
+      (expect hintsight--echoed :to-be nil)))
+  (it "leaves alone a message that replaced the bar"
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (message "other")
+      (completion-preview-active-mode -1)
+      (expect hintsight-tests--echo :to-equal "other")))
+  (it "shows the bar of the selected window's buffer only"
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (let ((typed-in (current-buffer)))
+        (setq hintsight-tests--echo nil
+              hintsight--echoed nil)
+        (with-temp-buffer
+          (set-window-buffer (selected-window) (current-buffer))
+          (with-current-buffer typed-in
+            (hintsight--refresh))
+          (expect hintsight-tests--echo :to-be nil)))))
+  (it "takes the bar off the echo area when hintsight-mode turns off"
+    (hintsight-mode)
+    (hintsight-echo-area-mode)
+    (hintsight-tests--with-preview "pre"
+      (hintsight-mode -1)
+      (expect hintsight-tests--echo :to-be nil)))
+  (it "moves the bar to the echo area on M-o, and the preview stays"
+    (hintsight-mode)
+    (hintsight-tests--with-completion
+      (execute-kbd-macro (kbd "p r e M-o"))
+      (expect hintsight-echo-area-mode :to-be t)
+      (expect completion-preview-active-mode :to-be t)
+      (expect hintsight-tests--echo :to-equal hintsight-tests--page)
+      (expect hintsight--timer :to-be nil)))
+  (it "takes the bar off the row next to point when it moves to the echo area"
+    (spy-on 'hintsight--spot :and-return-value '(5 9 "BAR"))
+    (hintsight-mode)
+    (hintsight-tests--with-preview "pre"
+      (timer-event-handler hintsight--timer)
+      (expect (overlay-buffer hintsight--overlay) :to-be (current-buffer))
+      (hintsight-tests--toggle)
+      (expect (overlay-buffer hintsight--overlay) :to-be nil)
+      (expect hintsight-tests--echo :to-equal hintsight-tests--page)))
+  (it "brings the bar back next to point on a second M-o"
+    (spy-on 'hintsight--spot :and-return-value '(5 9 "BAR"))
+    (hintsight-mode)
+    (hintsight-tests--with-completion
+      (execute-kbd-macro (kbd "p r e M-o M-o"))
+      (expect hintsight-echo-area-mode :to-be nil)
+      (expect completion-preview-active-mode :to-be t)
+      (expect hintsight-tests--echo :not :to-equal hintsight-tests--page)
+      (expect hintsight--echoed :to-be nil)
+      (timer-event-handler hintsight--timer)
+      (expect (overlay-buffer hintsight--overlay) :to-be (current-buffer))
+      (expect (overlay-get hintsight--overlay 'before-string) :to-equal "BAR")))
+  (it "keeps the bar in the echo area for later previews"
+    (hintsight-mode)
+    (hintsight-tests--with-completion
+      (execute-kbd-macro (kbd "p r e M-o SPC p r e"))
+      (expect (buffer-substring (point-min) (point)) :to-equal "pre pre")
+      (expect hintsight-echo-area-mode :to-be t)
+      (expect hintsight-tests--echo :to-equal hintsight-tests--page)
+      (expect hintsight--timer :to-be nil)))
+  (it "draws no bar when toggled while hintsight-mode is off"
+    (hintsight-tests--with-preview "pre"
+      (hintsight-tests--toggle)
+      (expect hintsight--echoed :to-be nil)
+      (hintsight-tests--toggle)
+      (expect hintsight--timer :to-be nil))))
 
 (defmacro hintsight-tests--with-undo (&rest body)
   "Run BODY with `hintsight-mode' on, in a shown buffer that keeps undo.

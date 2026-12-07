@@ -69,7 +69,8 @@ shaded until it reads well on the bar.")
   "M-2" #'hintsight-insert
   "M-3" #'hintsight-insert
   "M-4" #'hintsight-insert
-  "M-5" #'hintsight-insert)
+  "M-5" #'hintsight-insert
+  "M-o" #'hintsight-echo-area-mode)
 
 (defvar-keymap hintsight-undo-map
   :doc "Keymap active for one key after the preview inserts a candidate."
@@ -90,6 +91,11 @@ shaded until it reads well on the bar.")
 
 (defvar hintsight--timer nil
   "Idle timer that draws the bar, or nil when none is pending.")
+
+(defvar hintsight--echoed nil
+  "The bar last shown in the echo area, or nil.")
+
+(defvar hintsight-echo-area-mode)
 
 (defvar hintsight--keys nil
   "The alist that `hintsight-mode' adds to `emulation-mode-map-alists'.")
@@ -326,14 +332,44 @@ Gives up when input arrives and leaves the bar as it was."
          (overlay-put bar 'before-string string))
         (_ (setq hintsight--anchor nil))))))
 
+(defun hintsight--hide ()
+  "Take the bar off the screen and cancel a pending draw.
+A message that replaced the bar in the echo area stays."
+  (when hintsight--timer
+    (cancel-timer hintsight--timer))
+  (when hintsight--overlay
+    (delete-overlay hintsight--overlay))
+  (when (and hintsight--echoed (equal (current-message) hintsight--echoed))
+    (message nil))
+  (setq hintsight--timer nil
+        hintsight--anchor nil
+        hintsight--echoed nil))
+
+(defun hintsight--echo ()
+  "Show the bar in the echo area, or take it off when no preview shows.
+The bar is that of the preview in the selected window."
+  (if-let* ((preview (with-current-buffer (window-buffer) (hintsight--preview))))
+      (let ((bar (apply #'hintsight--string (take 3 (cdr preview))))
+            (message-log-max nil)
+            (message-truncate-lines t))
+        (setq hintsight--echoed bar)
+        ;; The preview's mode hook and `post-command-hook' ask in one command.
+        (unless (equal-including-properties bar (current-message))
+          (message "%s" bar)))
+    (when hintsight--echoed
+      (hintsight--hide))))
+
 (defun hintsight--refresh ()
-  "Draw the bar anew, or remove it, once Emacs is idle.
-Without a preview to show or a bar to remove, do nothing.  Idle, because
-finding the bar's row walks the whole line, slow in a long wrapped one."
-  (when (and (not hintsight--timer)
-             (or completion-preview-active-mode
-                 (and hintsight--overlay (overlay-buffer hintsight--overlay))))
-    (setq hintsight--timer (run-with-idle-timer 0 nil #'hintsight--draw))))
+  "Draw the bar anew or remove it: in the echo area at once, else once idle.
+At once, since each key clears the echo area; idle, since finding the row
+next to point walks the whole line, slow in a long wrapped one.  Without a
+preview to show or a bar to remove, do nothing."
+  (if hintsight-echo-area-mode
+      (hintsight--echo)
+    (when (and (not hintsight--timer)
+               (or completion-preview-active-mode
+                   (and hintsight--overlay (overlay-buffer hintsight--overlay))))
+      (setq hintsight--timer (run-with-idle-timer 0 nil #'hintsight--draw)))))
 
 (defun hintsight-insert (n)
   "Insert the Nth candidate of the page on the bar.
@@ -361,7 +397,7 @@ the prefix argument."
 ;;;###autoload
 (define-minor-mode hintsight-mode
   "Show the candidates of the completion preview in a bar next to point.
-While a preview shows, the keys of `hintsight-map' insert from the bar.
+While a preview shows, keys of `hintsight-map' insert from the bar or move it.
 For one key after the preview inserts a candidate, the keys of
 `hintsight-undo-map' take it back."
   :global t
@@ -379,11 +415,21 @@ For one key after the preview inserts a candidate, the keys of
     (remove-hook 'post-command-hook #'hintsight--refresh)
     (setq emulation-mode-map-alists (remq 'hintsight--keys emulation-mode-map-alists))
     (advice-remove 'completion-preview-insert #'hintsight--insert-a)
-    (when hintsight--timer (cancel-timer hintsight--timer))
-    (when hintsight--overlay (delete-overlay hintsight--overlay))
-    (setq hintsight--timer nil
-          hintsight--anchor nil
-          hintsight--inserted nil)))
+    (hintsight--hide)
+    (setq hintsight--inserted nil)))
+
+;;;###autoload
+(define-minor-mode hintsight-echo-area-mode
+  "Show the bar of `hintsight-mode' in the echo area, not next to point.
+\\<hintsight-map>\\[hintsight-echo-area-mode] toggles it while a preview shows.
+Other messages, eldoc's among them, replace the bar until the next key."
+  :global t
+  ;; The preview's post-command function would hide it after this command.
+  (when completion-preview-active-mode
+    (completion-preview--inhibit-update))
+  (hintsight--hide)
+  (when hintsight-mode
+    (hintsight--refresh)))
 
 ;;; Candidates: words near point, then frequent words
 
