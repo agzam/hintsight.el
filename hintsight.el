@@ -390,7 +390,8 @@ For one key after the preview inserts a candidate, the keys of
 (defcustom hintsight-word-file (locate-user-emacs-file "hintsight-words.txt")
   "File of words, one per line, the most frequent first.
 `hintsight-fetch-words' writes it, and `hintsight-completion-at-point'
-offers its words after the words of the buffers."
+offers its words after the words of the buffers.  The lists of the
+languages of `hintsight-input-method-languages' sit next to it."
   :type 'file)
 
 (defcustom hintsight-word-fallback "/usr/share/dict/words"
@@ -402,111 +403,171 @@ offers its words after the words of the buffers."
 Each line holds a word, a tab and its count, the most frequent first."
   :type 'string)
 
+(defcustom hintsight-input-method-languages nil
+  "Alist from an input method to the code of the language it types.
+While such a method is on, `hintsight-completion-at-point' offers the
+words of the list of its language first.  Write that list with
+\\[universal-argument] \\[hintsight-fetch-words]."
+  :type '(alist :key-type (string :tag "Input method")
+                :value-type (string :tag "Language code")))
+
+(defcustom hintsight-language-word-source
+  "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/%s/%s_50k.txt"
+  "URL of the word counts of a language, each %s standing for its code.
+Each line holds a word, a space and its count, the most frequent first."
+  :type 'string)
+
 (defcustom hintsight-near-point-chars 4000
   "How far `hintsight-sort' looks each way from point, about a screenful."
   :type 'natnum)
 
 (defconst hintsight--blocklist
   (rx bos (or "porn" "fuck" "shit" "cunt" "nigg" "whore" "slut" "bitch"
-              "pussy" "asshole"))
+              "pussy" "asshole"
+              "puta" "puto" "mierd" "coño" "cabron" "cabrón" "pendej" "joder"
+              "jodid" "maric" "chinga" "verga" "culo"
+              "бля" "хуй" "хуе" "хуё" "хуя" "оху" "пизд" "ебат" "ебан" "ебал"
+              "ёб" "заеб" "уеб" "выеб" "мудак" "мудил" "пидор" "пидар" "сука"
+              "сучк" "шлюх" "гандон"))
   "What `hintsight-fetch-words' drops, so the preview never offers a slur.")
 
 (defvar hintsight--word-cache nil
-  "Cons of the word list read last and its index.")
+  "Alist from each word list read to its index.")
 
 (defvar hintsight--word-timer nil
-  "Idle timer that reads the word list, or nil when none is pending.")
+  "Idle timer that reads the next word list, or nil when none is pending.")
 
 (defun hintsight--word-list ()
   "Return the word list to read: `hintsight-word-file', else the fallback."
   (seq-find #'file-readable-p (list hintsight-word-file hintsight-word-fallback)))
 
-(defun hintsight--word-index ()
-  "Return a hash from lowercase 3-letter prefix to words of the list.
-The words keep the order of the file.  Read the list unless it is the
-one read last."
-  (let ((file (hintsight--word-list)))
-    (if (and file (equal file (car hintsight--word-cache)))
-        (cdr hintsight--word-cache)
+(defun hintsight--language-file (language)
+  "Return the word list of LANGUAGE, next to `hintsight-word-file'."
+  (concat (file-name-sans-extension hintsight-word-file) "-" language
+          (file-name-extension hintsight-word-file t)))
+
+(defun hintsight--word-lists ()
+  "Return the readable word lists, that of the input method's language first.
+The default list follows, then those of the other languages."
+  (let ((current (cdr (assoc current-input-method hintsight-input-method-languages))))
+    (thread-last (seq-uniq (mapcar #'cdr hintsight-input-method-languages))
+                 (seq-remove (lambda (language) (equal language current)))
+                 (mapcar #'hintsight--language-file)
+                 (cons (hintsight--word-list))
+                 (append (and current (list (hintsight--language-file current))))
+                 (seq-filter (lambda (file) (and file (file-readable-p file))))
+                 (seq-uniq))))
+
+(defun hintsight--word-index (file)
+  "Return a hash from lowercase 3-letter prefix to the words of FILE.
+The words keep the order of the file.  Read FILE unless read before."
+  (or (cdr (assoc file hintsight--word-cache))
       (let ((index (make-hash-table :test #'equal)))
-        (when file
-          (with-temp-buffer
-            (insert-file-contents file)
-            (dolist (word (nreverse (split-string (buffer-string) "\n" t)))
-              (when (<= 3 (length word))
-                (push word (gethash (downcase (substring word 0 3)) index))))))
-        (setq hintsight--word-cache (cons file index))
-        index))))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (dolist (word (nreverse (split-string (buffer-string) "\n" t)))
+            (when (<= 3 (length word))
+              (push word (gethash (downcase (substring word 0 3)) index)))))
+        (push (cons file index) hintsight--word-cache)
+        index)))
+
+(defun hintsight--read-words-when-idle ()
+  "Read the next word list not read yet once Emacs is idle, unless pending."
+  (unless (or hintsight--word-timer
+              (seq-every-p (lambda (file) (assoc file hintsight--word-cache))
+                           (hintsight--word-lists)))
+    ;; Past the idle time so far, so a list read already idle has a successor.
+    (setq hintsight--word-timer
+          (run-with-idle-timer (time-add (or (current-idle-time) 0) 0.5) nil
+                               #'hintsight--read-words))))
 
 (defun hintsight--read-words ()
-  "Read the word list, for the idle timer that `hintsight--words' starts."
+  "Read the next word list not read yet, then wait for the next idle."
   (setq hintsight--word-timer nil)
-  (hintsight--word-index))
+  (when-let* ((file (seq-find (lambda (file) (not (assoc file hintsight--word-cache)))
+                              (hintsight--word-lists))))
+    (hintsight--word-index file)
+    (hintsight--read-words-when-idle)))
 
 (defun hintsight--words (prefix)
-  "Return the words of the list that start with PREFIX, most frequent first.
-Each keeps PREFIX as typed; after an all-caps PREFIX the rest is upcased.
-Until the list is read, return nil and read it once Emacs is idle."
-  (cond
-   ((< (length prefix) 3) nil)
-   ;; Reading takes a tenth of a second or more, too long inside a key.
-   ((not (equal (hintsight--word-list) (car hintsight--word-cache)))
-    (unless hintsight--word-timer
-      (setq hintsight--word-timer (run-with-idle-timer 0.5 nil #'hintsight--read-words)))
-    nil)
-   (t
+  "Return the words of the lists that start with PREFIX, most frequent first.
+Lists come in the order of `hintsight--word-lists'; one not read yet
+offers nothing, and gets read once Emacs is idle.  Each word keeps PREFIX
+as typed; after an all-caps PREFIX the rest is upcased."
+  (when (<= 3 (length prefix))
+    ;; Reading takes a tenth of a second or more, too long inside a key.
+    (hintsight--read-words-when-idle)
     (let ((len (length prefix))
+          (key (downcase (substring prefix 0 3)))
           (tail-case (if (and (string= prefix (upcase prefix))
                               (not (string= prefix (downcase prefix))))
                          #'upcase
                        #'identity)))
-      (thread-last (gethash (downcase (substring prefix 0 3)) (hintsight--word-index))
+      (thread-last (hintsight--word-lists)
+                   (seq-keep (lambda (file) (cdr (assoc file hintsight--word-cache))))
+                   (seq-mapcat (lambda (index) (gethash key index)))
                    (seq-filter (lambda (word)
                                  (and (< len (length word))
                                       (string-prefix-p prefix word t))))
                    (mapcar (lambda (word)
                              (concat prefix (funcall tail-case (substring word len)))))
-                   (seq-uniq))))))
+                   (seq-uniq)))))
 
-(defun hintsight--misspelled (words)
-  "Return a hash set of the WORDS that aspell rejects."
+(defun hintsight--misspelled (words language)
+  "Return a hash set of the WORDS that the aspell dictionary LANGUAGE rejects.
+Nil when aspell fails, as without that dictionary."
   (with-temp-buffer
     (insert (string-join words "\n"))
-    (call-process-region (point-min) (point-max) "aspell" t t nil "--lang=en" "list")
-    (let ((set (make-hash-table :test #'equal)))
-      (dolist (word (split-string (buffer-string) "\n" t) set)
-        (puthash word t set)))))
+    (let ((coding-system-for-read 'utf-8)
+          (coding-system-for-write 'utf-8))
+      (when (eql 0 (call-process-region (point-min) (point-max) "aspell" t t nil
+                                        (concat "--lang=" language) "--encoding=utf-8"
+                                        "list"))
+        (let ((set (make-hash-table :test #'equal)))
+          (dolist (word (split-string (buffer-string) "\n" t) set)
+            (puthash word t set)))))))
 
 ;;;###autoload
-(defun hintsight-fetch-words ()
-  "Write `hintsight-word-file' from the 100,000 most frequent web words.
-The counts come from `hintsight-word-source'.  With aspell installed,
-keep only what it accepts, as is or capitalized."
-  (interactive)
-  (let* ((words (with-temp-buffer
-                  (url-insert-file-contents hintsight-word-source)
+(defun hintsight-fetch-words (&optional language)
+  "Write the word list of LANGUAGE, a code like \"ru\", or the default list.
+The words come from `hintsight-language-word-source', or for the default
+list `hintsight-word-source'; aspell's dictionary, if any, checks them.
+Interactively, a prefix argument reads LANGUAGE."
+  (interactive
+   (list (and current-prefix-arg
+              (completing-read "Language: "
+                               (seq-uniq (mapcar #'cdr hintsight-input-method-languages))))))
+  (let* ((file (if language (hintsight--language-file language) hintsight-word-file))
+         (dictionary (or language "en"))
+         (words (with-temp-buffer
+                  (url-insert-file-contents
+                   (if language
+                       (format hintsight-language-word-source language language)
+                     hintsight-word-source))
                   (thread-last (split-string (buffer-string) "\n" t)
                                (take 100000)
-                               (mapcar (lambda (line) (car (split-string line "\t"))))
+                               (mapcar (lambda (line) (car (split-string line "[ \t]"))))
                                (seq-remove (lambda (word)
                                              (or (< (length word) 3)
                                                  (string-match-p hintsight--blocklist
                                                                  word)))))))
          (kept (if-let* (((executable-find "aspell"))
-                         (bad (hintsight--misspelled words))
+                         (bad (hintsight--misspelled words dictionary))
                          (bad-capitalized (hintsight--misspelled
-                                           (mapcar #'capitalize (hash-table-keys bad)))))
+                                           (mapcar #'capitalize (hash-table-keys bad))
+                                           dictionary)))
                    (seq-keep (lambda (word)
                                (cond ((not (gethash word bad)) word)
                                      ((not (gethash (capitalize word) bad-capitalized))
                                       (capitalize word))))
                              words)
                  words)))
-    (make-directory (file-name-directory hintsight-word-file) t)
-    (with-temp-file hintsight-word-file
-      (insert (string-join kept "\n") "\n"))
+    (make-directory (file-name-directory file) t)
+    (let ((coding-system-for-write 'utf-8))
+      (with-temp-file file
+        (insert (string-join kept "\n") "\n")))
     (setq hintsight--word-cache nil)
-    (message "Wrote %d words to %s" (length kept) hintsight-word-file)))
+    (message "Wrote %d words to %s" (length kept) file)))
 
 (defun hintsight--near-point-words (prefix)
   "Return the symbols near point that start with PREFIX, the nearest first.

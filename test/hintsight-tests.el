@@ -795,10 +795,33 @@ The fixture completion completes there; see `hintsight-tests--with-completion'."
   `(let* ((file (make-temp-file "hintsight-words" nil ".txt"
                                 (concat (string-join ,words "\n") "\n")))
           (hintsight-word-file file)
+          (hintsight-input-method-languages nil)
           (hintsight--word-cache nil))
      (unwind-protect
-         (progn (hintsight--word-index) ,@body)
+         (progn (hintsight--word-index file) ,@body)
        (delete-file file))))
+
+(defmacro hintsight-tests--with-languages (lists &rest body)
+  "Run BODY with LISTS, an alist from a language to its words, as word lists.
+The language nil is the default list; none of them is read yet."
+  (declare (indent 1))
+  `(let* ((dir (make-temp-file "hintsight-words" t))
+          (hintsight-word-file (expand-file-name "words.txt" dir))
+          (hintsight-input-method-languages '(("russian-computer" . "ru")
+                                              ("spanish-postfix" . "es")))
+          (hintsight--word-cache nil)
+          (hintsight--word-timer nil))
+     (unwind-protect
+         (progn
+           (dolist (list ,lists)
+             (with-temp-file (if (car list)
+                                 (hintsight--language-file (car list))
+                               hintsight-word-file)
+               (insert (string-join (cdr list) "\n") "\n")))
+           ,@body)
+       (when hintsight--word-timer
+         (cancel-timer hintsight--word-timer))
+       (delete-directory dir t))))
 
 (defun hintsight-tests--around-point (above below)
   "Fill the current buffer with ABOVE, then BELOW, and leave point between."
@@ -808,24 +831,44 @@ The fixture completion completes there; see `hintsight-tests--with-completion'."
 (describe "hintsight--word-index"
   (it "files the words of three letters or more under their lowercase start"
     (hintsight-tests--with-words '("Alpha" "al" "alpine")
-      (expect (gethash "alp" (hintsight--word-index)) :to-equal '("Alpha" "alpine"))
-      (expect (gethash "al" (hintsight--word-index)) :to-be nil)))
+      (expect (gethash "alp" (hintsight--word-index hintsight-word-file))
+              :to-equal '("Alpha" "alpine"))
+      (expect (gethash "al" (hintsight--word-index hintsight-word-file)) :to-be nil)))
 
-  (it "reads the fallback list while its own file is missing"
+  (it "reads each file once, and another file anew"
+    (hintsight-tests--with-words '("alpine")
+      (let ((other (make-temp-file "hintsight-words" nil ".txt" "alphabet\n")))
+        (unwind-protect
+            (progn
+              (expect (gethash "alp" (hintsight--word-index other)) :to-equal '("alphabet"))
+              (with-temp-file hintsight-word-file (insert "alpaca\n"))
+              (expect (gethash "alp" (hintsight--word-index hintsight-word-file))
+                      :to-equal '("alpine")))
+          (delete-file other))))))
+
+(describe "hintsight--word-lists"
+  (it "reads the fallback list while the default list is missing"
     (hintsight-tests--with-words '("fallback")
       (let ((hintsight-word-fallback hintsight-word-file)
             (hintsight-word-file (expand-file-name (make-temp-name "hintsight-missing")
-                                                   temporary-file-directory))
-            (hintsight--word-cache nil))
-        (expect (gethash "fal" (hintsight--word-index)) :to-equal '("fallback")))))
+                                                   temporary-file-directory)))
+        (expect (hintsight--word-lists) :to-equal (list hintsight-word-fallback)))))
 
-  (it "reads the new file once the file name changes"
-    (hintsight-tests--with-words '("alpine")
-      (expect (gethash "alp" (hintsight--word-index)) :to-equal '("alpine"))
-      (let ((hintsight-word-file (make-temp-file "hintsight-words" nil ".txt" "alphabet\n")))
-        (unwind-protect
-            (expect (gethash "alp" (hintsight--word-index)) :to-equal '("alphabet"))
-          (delete-file hintsight-word-file))))))
+  (it "puts the list of the input method's language first, then the default"
+    (hintsight-tests--with-languages '((nil "word") ("ru" "слово") ("es" "palabra"))
+      (with-temp-buffer
+        (expect (mapcar #'file-name-nondirectory (hintsight--word-lists))
+                :to-equal '("words.txt" "words-ru.txt" "words-es.txt"))
+        (activate-input-method "spanish-postfix")
+        (expect (mapcar #'file-name-nondirectory (hintsight--word-lists))
+                :to-equal '("words-es.txt" "words.txt" "words-ru.txt")))))
+
+  (it "leaves out the list of a language not fetched"
+    (hintsight-tests--with-languages '((nil "word") ("es" "palabra"))
+      (with-temp-buffer
+        (activate-input-method "russian-computer")
+        (expect (mapcar #'file-name-nondirectory (hintsight--word-lists))
+                :to-equal '("words.txt" "words-es.txt"))))))
 
 (describe "hintsight--words"
   (it "lists the words that start with the prefix, in file order"
@@ -865,7 +908,29 @@ The fixture completion completes there; see `hintsight-tests--with-completion'."
               (expect hintsight--word-timer :to-be nil)
               (expect (hintsight--words "alp") :to-equal '("alpine")))
           (when hintsight--word-timer
-            (cancel-timer hintsight--word-timer)))))))
+            (cancel-timer hintsight--word-timer))))))
+
+  (it "offers the words of the input method's language first"
+    (hintsight-tests--with-languages '((nil "president" "press") ("es" "precio" "presidente")
+                                       ("ru" "привет"))
+      (mapc #'hintsight--word-index (hintsight--word-lists))
+      (with-temp-buffer
+        (expect (hintsight--words "pre")
+                :to-equal '("president" "press" "precio" "presidente"))
+        (activate-input-method "spanish-postfix")
+        (expect (hintsight--words "pre")
+                :to-equal '("precio" "presidente" "president" "press"))
+        (expect (hintsight--words "при") :to-equal '("привет")))))
+
+  (it "reads the lists one at a time, each once Emacs is idle"
+    (hintsight-tests--with-languages '((nil "alpine") ("es" "alpaca"))
+      (expect (hintsight--words "alp") :to-be nil)
+      (timer-event-handler hintsight--word-timer)
+      (expect (hintsight--words "alp") :to-equal '("alpine"))
+      (expect (memq hintsight--word-timer timer-idle-list) :to-be-truthy)
+      (timer-event-handler hintsight--word-timer)
+      (expect hintsight--word-timer :to-be nil)
+      (expect (hintsight--words "alp") :to-equal '("alpine" "alpaca")))))
 
 (describe "hintsight-fetch-words"
   :var (file)
@@ -879,7 +944,7 @@ The fixture completion completes there; see `hintsight-tests--with-completion'."
   (it "keeps what aspell accepts, capitalized when only that form passes"
     (spy-on 'executable-find :and-return-value "/bin/aspell")
     (spy-on 'hintsight--misspelled :and-call-fake
-            (lambda (words)
+            (lambda (words _language)
               (let ((set (make-hash-table :test #'equal)))
                 (dolist (word (seq-intersection words '("zzqx" "january" "Zzqx")) set)
                   (puthash word t set)))))
@@ -888,14 +953,47 @@ The fixture completion completes there; see `hintsight-tests--with-completion'."
       (hintsight-fetch-words)
       (expect hintsight--word-cache :to-be nil))
     (expect (with-temp-buffer (insert-file-contents file) (buffer-string))
-            :to-equal "the\nJanuary\nprogram\n"))
+            :to-equal "the\nJanuary\nprogram\n")
+    (expect (spy-calls-args-for 'hintsight--misspelled 0)
+            :to-equal '(("the" "zzqx" "january" "program") "en")))
 
   (it "keeps every listed word without aspell, minus slurs and short words"
     (spy-on 'executable-find :and-return-value nil)
     (let ((hintsight-word-file file))
       (hintsight-fetch-words))
     (expect (with-temp-buffer (insert-file-contents file) (buffer-string))
-            :to-equal "the\nzzqx\njanuary\nprogram\n")))
+            :to-equal "the\nzzqx\njanuary\nprogram\n"))
+
+  (it "writes a language's list next to the default one, checked by its dictionary"
+    (spy-on 'url-insert-file-contents :and-call-fake
+            (lambda (url) (insert (if (string-search "/ru/ru_" url)
+                                      "привет 9\nя 8\nсука 7\nпревет 6\n"
+                                    "wrong 1\n"))))
+    (spy-on 'executable-find :and-return-value "/bin/aspell")
+    (spy-on 'hintsight--misspelled :and-call-fake
+            (lambda (words _language)
+              (let ((set (make-hash-table :test #'equal)))
+                (dolist (word (seq-intersection words '("превет" "Превет")) set)
+                  (puthash word t set)))))
+    (let ((hintsight-word-file file))
+      (hintsight-fetch-words "ru")
+      (expect (with-temp-buffer (insert-file-contents (hintsight--language-file "ru"))
+                                (buffer-string))
+              :to-equal "привет\n")
+      (delete-file (hintsight--language-file "ru")))
+    (expect (spy-calls-args-for 'hintsight--misspelled 0) :to-equal '(("привет" "превет") "ru")))
+
+  (it "reads the language of a list under a prefix argument"
+    (spy-on 'hintsight-fetch-words)
+    (spy-on 'completing-read :and-return-value "es")
+    (let ((current-prefix-arg '(4)))
+      (call-interactively #'hintsight-fetch-words))
+    (expect 'hintsight-fetch-words :to-have-been-called-with "es")))
+
+(describe "hintsight--misspelled"
+  (it "is nil when aspell fails, as for a language without a dictionary"
+    (spy-on 'call-process-region :and-return-value 1)
+    (expect (hintsight--misspelled '("hola") "xx") :to-be nil)))
 
 (describe "hintsight--sort-by-proximity"
   (it "puts words above point first, nearest first, then words below"

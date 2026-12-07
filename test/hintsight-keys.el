@@ -345,7 +345,7 @@ Signal an error when no answer comes within SECONDS, 30 by default."
                                     '(completion-at-point-functions
                                       (hintsight-completion-at-point))
                                     (list 'hintsight-word-file list))
-             (hintsight-keys--eval '(progn (hintsight--word-index) t))
+             (hintsight-keys--eval '(progn (hintsight--word-index hintsight-word-file) t))
              (hintsight-keys--type "bar")
              (let ((facts (hintsight-keys--facts)))
                (cons (and (equal (plist-get facts :text)
