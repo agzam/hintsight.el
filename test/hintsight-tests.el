@@ -1444,6 +1444,18 @@ The fixture capf completes there, and the stub backend answers."
       (expect hintsight-tests--cancelled :to-equal 0)
       (funcall (car hintsight-tests--held) " jumps over")
       (expect (hintsight-tests--after-string) :to-equal "mps")))
+  (it "shows no answer that an inhibit function vetoes, and keeps it for later"
+    (hintsight-tests--with-llm "The quick fox"
+      (let ((veto t))
+        (add-hook 'completion-preview-inhibit-functions (lambda () veto) nil t)
+        (setq hintsight-tests--answer 'later)
+        (hintsight-tests--press " ")
+        (funcall (car hintsight-tests--held) " jumps over")
+        (expect (hintsight--preview) :to-be nil)
+        (expect (nth 1 hintsight-llm--suggestion) :to-equal "jumps")
+        (setq veto nil)
+        (hintsight-tests--press "j")
+        (expect (hintsight-tests--after-string) :to-equal "umps"))))
   (it "cancels the request when a command takes point off its word"
     (hintsight-tests--with-llm "The quick fox"
       (setq hintsight-tests--answer 'later)

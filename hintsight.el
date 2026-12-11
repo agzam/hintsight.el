@@ -869,10 +869,14 @@ line start of the half of that span before point."
     (and (string-match-p "[^[:space:]]" text) text)))
 
 (defun hintsight-llm--show ()
-  "Show the model's suggestion if it applies at point of the selected window."
+  "Show the model's suggestion if it applies at point of the selected window.
+Functions on `completion-preview-inhibit-functions' veto it, as they veto
+the preview after a command."
   (when (and completion-preview-mode
              (eq (current-buffer) (window-buffer))
-             (hintsight-llm--applies-p))
+             (hintsight-llm--applies-p)
+             (not (run-hook-with-args-until-success
+                   'completion-preview-inhibit-functions)))
     (completion-preview--show)))
 
 (defun hintsight-llm--receive (buffer token pos spaces asked text)
